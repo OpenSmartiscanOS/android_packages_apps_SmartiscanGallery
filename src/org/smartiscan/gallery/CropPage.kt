@@ -11,9 +11,9 @@ import android.widget.LinearLayout.LayoutParams as LP
 import kotlin.math.*
 
 internal class CropPage(private val a: GalleryActivity, private val uri: Uri,
-                        private val target: Int, private val output: Uri?, private val editing: Boolean) {
+                        private val target: Int, private val output: Uri?) {
     val root = a.column()
-    private val args = if (editing || target != 0) Intent() else a.intent
+    private val args = if (target != 0) Intent() else a.intent
     private val screen = a.windowManager.maximumWindowMetrics.bounds
     private val wallpaper = target != 0
     private val aspect = when (target) {
@@ -97,30 +97,6 @@ internal class CropPage(private val a: GalleryActivity, private val uri: Uri,
             ?: a.contentResolver.getType(uri)
         val png = format?.substringAfter('/')?.lowercase() in setOf("png", "gif")
         val mime = if (png) "image/png" else "image/jpeg"
-        if (editing) {
-            val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            val values = android.content.ContentValues().apply {
-                put(MediaStore.MediaColumns.MIME_TYPE, mime)
-                put(MediaStore.MediaColumns.DISPLAY_NAME, "IMG_" + System.currentTimeMillis() + if (png) ".png" else ".jpg")
-                put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Edited/")
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-            val resolver = a.contentResolver
-            val saved = checkNotNull(resolver.insert(collection, values))
-            var complete = false
-            try {
-                checkNotNull(resolver.openOutputStream(saved)).use {
-                    check(bitmap.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 90, it))
-                }
-                values.clear()
-                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                check(resolver.update(saved, values, null, null) > 0)
-                complete = true
-                return result.setDataAndType(saved, mime)
-            } finally {
-                if (!complete) resolver.delete(saved, null, null)
-            }
-        }
         if (output != null) {
             checkNotNull(a.contentResolver.openOutputStream(output, "wt")).use {
                 check(bitmap.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 90, it))
@@ -143,7 +119,7 @@ internal class CropPage(private val a: GalleryActivity, private val uri: Uri,
 }
 
 /** Rectangles stay in view coordinates until save, then map back to the oriented bitmap. */
-private class CropView(private val a: GalleryActivity, private val aspect: Float) : View(a) {
+internal class CropView(private val a: GalleryActivity, private var aspect: Float, private val editor: Boolean = false) : View(a) {
     private var source: Bitmap? = null
     private val image = RectF()
     private val box = RectF()
@@ -151,9 +127,18 @@ private class CropView(private val a: GalleryActivity, private val aspect: Float
     private var x = 0f
     private var y = 0f
     private var resize = false
+    private var edgeX = 0
+    private var edgeY = 0
+    fun ratio(value: Float) {
+        aspect = value
+        if (!image.isEmpty && value > 0f) {
+            box.set(image)
+            resize(image.width())
+        }
+    }
     private val pinch = ScaleGestureDetector(a, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(d: ScaleGestureDetector): Boolean {
-            resize(box.width() * d.scaleFactor)
+            resize(box.width() * d.scaleFactor, if (aspect > 0f) aspect else box.width() / box.height())
             return true
         }
     })
@@ -162,24 +147,37 @@ private class CropView(private val a: GalleryActivity, private val aspect: Float
     private fun layoutImage() {
         val bitmap = source ?: return
         if (width <= 0 || height <= 0) return
-        val (w, h) = fit(width * .88f, height * .88f, bitmap.width.toFloat() / bitmap.height)
+        val (w, h) = if (editor) fit(max(1f, width - a.p(60).toFloat()), max(1f, height - a.p(60).toFloat()), bitmap.width.toFloat() / bitmap.height)
+            else fit(width * .88f, height * .88f, bitmap.width.toFloat() / bitmap.height)
         val left = (width - w) / 2
         val top = (height - h) / 2
         image.set(left, top, left + w, top + h)
         box.set(image)
-        resize(min(w, h * aspect))
+        if (aspect > 0f) resize(w) else changed()
     }
-    private fun resize(w: Float) {
-        val limit = min(image.width(), image.height() * aspect)
+    private fun resize(w: Float, ratio: Float = aspect) {
+        val limit = min(image.width(), image.height() * ratio)
         val half = w.coerceIn(min(limit, a.p(96).toFloat()), limit) / 2
         val cx = box.centerX()
         val cy = box.centerY()
-        box.set(cx - half, cy - half / aspect, cx + half, cy + half / aspect)
+        box.set(cx - half, cy - half / ratio, cx + half, cy + half / ratio)
         clamp()
     }
     private fun clamp() {
         box.offsetTo(box.left.coerceIn(image.left, max(image.left, image.right - box.width())),
             box.top.coerceIn(image.top, max(image.top, image.bottom - box.height())))
+        changed()
+    }
+    private fun changed() {
+        // Reserve only the two narrow edge handles on either side of the photo.
+        if (editor) {
+            val radius = a.p(50)
+            systemGestureExclusionRects = listOf(box.left, box.right).flatMap { x ->
+                listOf(box.top, box.bottom).map { y ->
+                    Rect(x.toInt() - radius, y.toInt() - radius, x.toInt() + radius, y.toInt() + radius)
+                }
+            }
+        }
         invalidate()
     }
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -188,10 +186,26 @@ private class CropView(private val a: GalleryActivity, private val aspect: Float
         val dx = event.x - x
         val dy = event.y - y
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> resize = abs(abs(event.x - box.centerX()) - box.width() / 2) < a.p(50) &&
-                abs(abs(event.y - box.centerY()) - box.height() / 2) < a.p(50)
+            MotionEvent.ACTION_DOWN -> {
+                fun edge(v: Float, start: Float, end: Float) = when {
+                    abs(v - start) < a.p(50) && v <= (start + end) / 2 -> -1
+                    abs(v - end) < a.p(50) -> 1
+                    else -> 0
+                }
+                edgeX = edge(event.x, box.left, box.right)
+                edgeY = edge(event.y, box.top, box.bottom)
+                resize = if (aspect == 0f) edgeX != 0 || edgeY != 0 else edgeX != 0 && edgeY != 0
+            }
             MotionEvent.ACTION_MOVE -> if (event.pointerCount == 1) {
-                if (resize) {
+                if (resize && aspect == 0f) {
+                    val w = min(a.p(96).toFloat(), box.width())
+                    val h = min(a.p(96).toFloat(), box.height())
+                    if (edgeX < 0) box.left = (box.left + dx).coerceIn(image.left, max(image.left, box.right - w))
+                    if (edgeX > 0) box.right = (box.right + dx).coerceIn(min(image.right, box.left + w), image.right)
+                    if (edgeY < 0) box.top = (box.top + dy).coerceIn(image.top, max(image.top, box.bottom - h))
+                    if (edgeY > 0) box.bottom = (box.bottom + dy).coerceIn(min(image.bottom, box.top + h), image.bottom)
+                    changed()
+                } else if (resize) {
                     val dw = dx * sign(x - box.centerX())
                     val dh = dy * sign(y - box.centerY()) * aspect
                     resize(box.width() + dw + dh)
@@ -214,30 +228,55 @@ private class CropView(private val a: GalleryActivity, private val aspect: Float
         c.clipOutRect(box)
         c.drawColor(0xa0000000.toInt())
         c.restore()
-        paint.color = 0x88ffffff.toInt()
-        paint.strokeWidth = 1f
-        for (i in 0..3) {
-            val u = box.left + box.width() * i / 3
-            val v = box.top + box.height() * i / 3
-            c.drawLine(u, box.top, u, box.bottom, paint)
-            c.drawLine(box.left, v, box.right, v, paint)
+        drawGrid(c, box, paint, a, editor)
+    }
+    fun cut(size: Dimensions): Cut? {
+        if (box.isEmpty) return null
+        fun sx(u: Float) = ((u - image.left) * size.width / image.width()).roundToInt()
+        fun sy(v: Float) = ((v - image.top) * size.height / image.height()).roundToInt()
+        if (editor) {
+            val width = box.width() * size.width / image.width()
+            val height = box.height() * size.height / image.height()
+            return editorCut(size, sx(box.centerX()), sy(box.centerY()), width, height)
         }
-        paint.color = Color.WHITE
-        paint.strokeWidth = a.p(7).toFloat()
-        for (i in listOf(1, -1)) for (j in listOf(1, -1)) {
-            val u = if (i == 1) box.left else box.right
-            val v = if (j == 1) box.top else box.bottom
-            c.drawLine(u, v, u + i * min(a.p(60).toFloat(), box.width() / 3), v, paint)
-            c.drawLine(u, v, u, v + j * min(a.p(60).toFloat(), box.height() / 3), paint)
-        }
+        val l = sx(box.left).coerceIn(0, size.width - 1)
+        val t = sy(box.top).coerceIn(0, size.height - 1)
+        val w = sx(box.right).coerceIn(l + 1, size.width) - l
+        val h = sy(box.bottom).coerceIn(t + 1, size.height) - t
+        return Cut(l, t, Dimensions(w, h))
     }
     fun selection(): Pair<Bitmap, Rect>? {
         val b = source ?: return null
-        if (box.isEmpty) return null
-        fun sx(u: Float) = ((u - image.left) * b.width / image.width()).roundToInt()
-        fun sy(v: Float) = ((v - image.top) * b.height / image.height()).roundToInt()
-        val l = sx(box.left).coerceIn(0, b.width - 1)
-        val t = sy(box.top).coerceIn(0, b.height - 1)
-        return b to Rect(l, t, sx(box.right).coerceIn(l + 1, b.width), sy(box.bottom).coerceIn(t + 1, b.height))
+        val (l, t, size) = cut(Dimensions(b.width, b.height)) ?: return null
+        return b to Rect(l, t, l + size.width, t + size.height)
+    }
+}
+
+internal fun drawGrid(c: Canvas, box: RectF, paint: Paint, a: GalleryActivity, fine: Boolean) {
+    if (fine) {
+        paint.strokeWidth = 1f
+        paint.color = 0x40ffffff
+        for (i in 1..8) {
+            val u = box.left + box.width() * i / 9
+            val v = box.top + box.height() * i / 9
+            c.drawLine(u, box.top, u, box.bottom, paint)
+            c.drawLine(box.left, v, box.right, v, paint)
+        }
+    }
+    paint.color = 0x88ffffff.toInt()
+    paint.strokeWidth = 1f
+    for (i in 0..3) {
+        val u = box.left + box.width() * i / 3
+        val v = box.top + box.height() * i / 3
+        c.drawLine(u, box.top, u, box.bottom, paint)
+        c.drawLine(box.left, v, box.right, v, paint)
+    }
+    paint.color = Color.WHITE
+    paint.strokeWidth = a.p(7).toFloat()
+    for (i in listOf(1, -1)) for (j in listOf(1, -1)) {
+        val u = if (i == 1) box.left else box.right
+        val v = if (j == 1) box.top else box.bottom
+        c.drawLine(u, v, u + i * min(a.p(60).toFloat(), box.width() / 3), v, paint)
+        c.drawLine(u, v, u, v + j * min(a.p(60).toFloat(), box.height() / 3), paint)
     }
 }

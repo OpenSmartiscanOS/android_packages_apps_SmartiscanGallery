@@ -74,7 +74,7 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
                     image?.let { it.rotation = angle.toFloat(); resetZoom(it) }
                 })
                 if (canModify) footer.fill(label(if (item.favorite) "★" else "☆", 56) { favorite(item) })
-                if (!item.video) footer.fill(label("裁剪") { edit(item) })
+                if (!item.video) footer.fill(label("编辑") { edit(item, angle) })
                 footer.fill(label("更多") { more(item) })
             }
         }

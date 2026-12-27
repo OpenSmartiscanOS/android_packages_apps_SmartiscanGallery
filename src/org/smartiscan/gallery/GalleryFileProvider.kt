@@ -12,7 +12,7 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.util.UUID
 
-/** Read-only per-result grants. Only crops without a caller-supplied destination live here. */
+/** Read-only per-result grants. Temporary crop and editor share results only. */
 class GalleryFileProvider : ContentProvider() {
     companion object {
         private const val AUTHORITY = "org.smartiscan.gallery.files"

@@ -72,7 +72,7 @@ class GalleryActivity : Activity() {
     private var preview: Preview? = null
     private var cropPage: CropPage? = null
     private var cropping = false
-    private var editing = false
+    private var editor: EditorPage? = null
     internal val canModify get() = browser != null && !secure && !picker && !wallpaper
     internal fun background(task: () -> Unit) { worker.execute(task) }
     internal fun active(page: CropPage) = cropPage === page && !isFinishing && !isDestroyed
@@ -160,7 +160,7 @@ class GalleryActivity : Activity() {
     override fun onResume() {
         super.onResume()
         foreground = true
-        if (browser == null) preview?.resume()
+        if (browser == null && !cropping) preview?.resume()
         if (browser == null || isFinishing) return
         if (!asked && permissions.none(::granted) && !granted(READ_MEDIA_VISUAL_USER_SELECTED)) {
             requestMedia()
@@ -196,6 +196,7 @@ class GalleryActivity : Activity() {
     }
     override fun onDestroy() {
         if (secure) unregisterReceiver(off)
+        editor?.close()
         preview?.close()
         browser?.close()
         worker.shutdownNow()
@@ -300,6 +301,7 @@ class GalleryActivity : Activity() {
 
     internal fun goBack() {
         when {
+            editor != null -> editor?.back()
             cropping -> cancelCrop()
             preview?.back() == true -> Unit
             preview != null && browser != null -> {
@@ -324,10 +326,27 @@ class GalleryActivity : Activity() {
             startIntentSenderForResult(request.intentSender, 12, null, 0, 0, 0)
         } catch (_: Exception) { message("无法更改收藏状态") }
     }
-    internal fun edit(item: Media) {
-        if (secure || preview == null) return
-        editing = true
-        crop(Uri.parse(item.uri))
+    internal fun edit(item: Media, angle: Int) {
+        if (secure || preview == null || item.video || item.trashed || cropping) return
+        cropping = true
+        signal?.cancel()
+        preview?.pause()
+        editor = EditorPage(this, item, angle)
+        setContentView(editor!!.root)
+        window.insetsController?.apply {
+            systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsets.Type.systemBars())
+        }
+    }
+    internal fun finishEditor() {
+        editor?.close()
+        editor = null
+        window.insetsController?.apply {
+            systemBarsBehavior = WindowInsetsController.BEHAVIOR_DEFAULT
+            show(WindowInsets.Type.systemBars())
+        }
+        cancelCrop()
+        if (browser == null) preview?.resume()
     }
     private var settingWallpaper = false
     internal fun setBackgroundImage(item: Media) {
@@ -339,7 +358,6 @@ class GalleryActivity : Activity() {
         if (cropPage?.saving == true) return
         cropPage = null
         cropping = false
-        editing = false
         settingWallpaper = false
         when {
             preview != null -> {
@@ -371,8 +389,8 @@ class GalleryActivity : Activity() {
     }
     private var cropId = 0
     private fun renderCrop(uri: Uri, target: Int) {
-        val output = if (target != 0 || editing) null else intent.getParcelableExtra(MediaStore.EXTRA_OUTPUT, Uri::class.java)
-        val needsOutput = target == 0 && !editing && intent.hasExtra(MediaStore.EXTRA_OUTPUT)
+        val output = if (target != 0) null else intent.getParcelableExtra(MediaStore.EXTRA_OUTPUT, Uri::class.java)
+        val needsOutput = target == 0 && intent.hasExtra(MediaStore.EXTRA_OUTPUT)
         val id = ++cropId
         background {
             val valid = !needsOutput || (output != null && output != uri && intent.flags and WRITE != 0 &&
@@ -381,7 +399,7 @@ class GalleryActivity : Activity() {
             runOnUiThread {
                 if (isFinishing || isDestroyed || !cropping || id != cropId) return@runOnUiThread
                 if (!valid) return@runOnUiThread finish()
-                cropPage = CropPage(this, uri, target, output, editing)
+                cropPage = CropPage(this, uri, target, output)
                 setContentView(cropPage!!.root)
             }
         }
