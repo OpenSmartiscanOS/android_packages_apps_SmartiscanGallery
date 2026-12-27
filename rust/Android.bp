@@ -1,0 +1,13 @@
+// P4.4 approved Rust crate scaffold. The first gallery implementation remains Kotlin/public API.
+package { default_applicable_licenses: ["Android-Apache-2.0"], }
+rust_library {
+    name: "libsmartiscan_gallery_decode",
+    crate_name: "smartiscan_gallery_decode",
+    edition: "2021", lints: "vendor", clippy_lints: "vendor",
+    srcs: ["src/lib.rs"], host_supported: true, system_ext_specific: true,
+}
+rust_test_host {
+    name: "smartiscan_gallery_decode_test", crate_name: "smartiscan_gallery_decode",
+    edition: "2021", lints: "vendor", clippy_lints: "vendor", srcs: ["src/lib.rs"],
+    test_options: { unit_test: true, },
+}

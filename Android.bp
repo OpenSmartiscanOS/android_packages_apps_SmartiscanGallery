@@ -1,0 +1,19 @@
+// P4.4 stage 1: Smartiscan gallery skeleton. UI and media access use Kotlin plus Android 16 public APIs.
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+android_app {
+    name: "SmartiscanGallery",
+    srcs: ["src/**/*.kt"],
+    resource_dirs: ["res"],
+    manifest: "AndroidManifest.xml",
+    sdk_version: "current",
+    min_sdk_version: "36",
+    libs: ["org.smartiscan.ui.stubs", "org.smartiscan.sdk.stubs"],
+    uses_libs: ["org.smartiscan.ui", "org.smartiscan.sdk"],
+    system_ext_specific: true,
+    privileged: true,
+    certificate: "platform",
+    optimize: { enabled: false },
+}
