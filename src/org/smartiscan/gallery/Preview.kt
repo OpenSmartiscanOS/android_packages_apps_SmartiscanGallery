@@ -6,7 +6,6 @@ import android.content.Intent
 import android.content.pm.PackageManager.PERMISSION_GRANTED
 import android.provider.MediaStore
 import android.graphics.Color
-import android.graphics.drawable.Animatable
 import android.media.ExifInterface
 import android.media.MediaPlayer
 import android.net.Uri
@@ -17,6 +16,7 @@ import android.widget.*
 import android.widget.FrameLayout.LayoutParams as Frame
 import java.text.DateFormat
 import java.util.Date
+import java.util.concurrent.Executors
 import kotlin.math.*
 
 internal class Preview(private val a: GalleryActivity, private var items: List<Media>,
@@ -32,7 +32,8 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
     private var playVideo = true
     private var videoPosition = 0
     private var videoEnded = false
-    private var image: ImageView? = null
+    private val tiles = Executors.newSingleThreadExecutor()
+    private var image: PhotoSurface? = null
     private var closed = false
     private var suspended = false
     private var details = false
@@ -76,7 +77,7 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
                 footer.fill(label("分享") { share(listOf(item)) })
                 if (!item.video) footer.fill(label("旋转") {
                     angle = (angle + 90) % 360
-                    image?.let { it.rotation = angle.toFloat(); resetZoom(it) }
+                    image?.reset(angle)
                 })
                 if (canModify) footer.fill(label(if (item.favorite) "★" else "☆", 56) { favorite(item) })
                 footer.fill(label("编辑") { edit(item, angle) })
@@ -162,8 +163,8 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
     }
     private fun clear() {
         generation++
-        (image?.drawable as? Animatable)?.stop()
-        image?.setImageDrawable(null)
+        stage.setOnTouchListener(null)
+        image?.clear()
         image = null
         video?.stopPlayback()
         video = null
@@ -179,14 +180,14 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
             it.pause()
             if (!videoEnded && it.duration > 0) videoPosition = it.currentPosition
         }
-        (image?.drawable as? Animatable)?.stop()
+        image?.pause()
     }
     fun resume() {
         if (!a.foreground || closed) return
         if (playVideo) video?.start()
-        (image?.drawable as? Animatable)?.start()
+        image?.resume()
     }
-    fun close() { closed = true; clear() }
+    fun close() { closed = true; clear(); tiles.shutdown() }
     private fun display(restoreVideo: Boolean = false) {
         clear()
         details = false
@@ -231,17 +232,17 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
             player.setVideoURI(uri)
             resume()
         } else {
-            val photo = ImageView(a).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
+            val photo = PhotoSurface(a, uri, tiles)
             image = photo
             surface = photo
             stage.addView(photo, -1, -1)
             a.background {
                 if (id != generation) return@background
-                val drawable = mediaOrNull { a.contentResolver.readDrawable(uri) }
+                val picture = mediaOrNull { a.contentResolver.readPreview(uri) }
                 a.runOnUiThread {
                     if (id != generation) return@runOnUiThread
-                    if (drawable == null) a.message("无法读取图片") else {
-                        photo.setImageDrawable(drawable)
+                    if (picture == null) a.message("无法读取图片") else {
+                        photo.show(picture)
                         resume()
                     }
                 }
@@ -249,45 +250,20 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
         }
         stage.setOnTouchListener(Gestures(surface))
     }
-    private fun base(v: View) = if (angle % 180 == 0 || v.height == 0) 1f else {
-        val d = image?.drawable
-        if (d == null || d.intrinsicHeight <= 0) 1f else {
-            val ratio = d.intrinsicWidth.toFloat() / d.intrinsicHeight
-            min(v.width.toFloat(), v.height / ratio) / min(v.height.toFloat(), v.width / ratio)
-        }
-    }
-    private fun resetZoom(v: View) {
-        v.scaleX = base(v); v.scaleY = v.scaleX
-        v.translationX = 0f; v.translationY = 0f
-    }
     private inner class Gestures(private val v: View) : GestureDetector.SimpleOnGestureListener(), View.OnTouchListener {
         private var multiple = false
         private val gesture = GestureDetector(a, this)
         private val pinch = ScaleGestureDetector(a, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(d: ScaleGestureDetector): Boolean {
-                if (image != null) zoom(v.scaleX * d.scaleFactor, d.focusX, d.focusY)
+                image?.pinch(d.scaleFactor, d.focusX, d.focusY)
                 return true
             }
         }).apply { isQuickScaleEnabled = false }
-        private fun zoom(scale: Float, x: Float, y: Float) {
-            val min = base(v)
-            val next = scale.coerceIn(min, min * 6)
-            if (next == min) return resetZoom(v)
-            val factor = next / v.scaleX
-            v.scaleX = next; v.scaleY = next
-            move((1 - factor) * (x - v.width / 2 - v.translationX), (1 - factor) * (y - v.height / 2 - v.translationY))
-        }
-        private fun move(dx: Float, dy: Float) {
-            val d = image?.drawable ?: return
-            val ratio = d.intrinsicWidth.toFloat() / max(1, d.intrinsicHeight)
-            val (w, h) = fit(v.width.toFloat(), v.height.toFloat(), max(.00001f, ratio))
-            val x = max(0f, ((if (angle % 180 == 0) w else h) * v.scaleX - v.width) / 2)
-            val y = max(0f, ((if (angle % 180 == 0) h else w) * v.scaleY - v.height) / 2)
-            v.translationX = (v.translationX + dx).coerceIn(-x, x)
-            v.translationY = (v.translationY + dy).coerceIn(-y, y)
-        }
         override fun onTouch(view: View, event: MotionEvent): Boolean {
-            if (event.actionMasked == MotionEvent.ACTION_DOWN) multiple = false
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                multiple = false
+                image?.interrupt()
+            }
             if (event.pointerCount > 1) multiple = true
             if (!details) pinch.onTouchEvent(event)
             gesture.onTouchEvent(event)
@@ -311,15 +287,23 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
             return true
         }
         override fun onDoubleTap(e: MotionEvent): Boolean {
-            if (image != null && !details) zoom(if (v.scaleX > base(v)) base(v) else base(v) * 2, e.x, e.y)
+            if (image != null && !details) {
+                image?.doubleTap(e.x, e.y)
+                bars = false
+                showBars()
+            }
             return true
         }
         override fun onScroll(e: MotionEvent?, end: MotionEvent, dx: Float, dy: Float): Boolean {
-            if (!pinch.isInProgress && !details && v.scaleX > base(v)) move(-dx, -dy)
+            if (!pinch.isInProgress && !details && image?.zoomed == true) image?.pan(-dx, -dy)
             return true
         }
         override fun onFling(e: MotionEvent?, end: MotionEvent, vx: Float, vy: Float): Boolean {
-            if (e == null || multiple || v.scaleX > base(v)) return false
+            if (e == null || multiple) return false
+            if (image?.zoomed == true && !details) {
+                image?.fling(vx, vy)
+                return true
+            }
             val dx = end.x - e.x
             val dy = end.y - e.y
             if (abs(dx) > abs(dy) && !details && abs(dx) > a.p(60)) {
