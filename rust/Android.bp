@@ -4,7 +4,7 @@ rust_library {
     name: "libsmartiscan_gallery_decode",
     crate_name: "smartiscan_gallery_decode",
     edition: "2021", lints: "vendor", clippy_lints: "vendor",
-    srcs: ["src/lib.rs"], host_supported: true, system_ext_specific: true,
+    srcs: ["src/lib.rs"], host_supported: true, compile_multilib: "both", system_ext_specific: true,
 }
 rust_test_host {
     name: "smartiscan_gallery_decode_test", crate_name: "smartiscan_gallery_decode",
