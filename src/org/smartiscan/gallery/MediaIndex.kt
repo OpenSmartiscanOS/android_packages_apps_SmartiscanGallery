@@ -19,10 +19,10 @@ internal val videos = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
 private const val PAGE = 256
 private val projection = arrayOf(Col._ID, Col.VOLUME_NAME, Col.MIME_TYPE, Col.DATE_TAKEN,
     Col.RELATIVE_PATH, Col.DISPLAY_NAME, Col.GENERATION_MODIFIED, Col.IS_FAVORITE, Col.IS_TRASHED, Col.DURATION,
-    Col.DATE_MODIFIED, Col.DATE_ADDED)
+    Col.DATE_MODIFIED, Col.DATE_ADDED, Col.GENERATION_ADDED)
 
 internal fun ContentResolver.index(collections: List<Uri>, requested: String, types: List<String>,
-                                  includeTrash: Boolean, cancel: CancellationSignal): List<Media> {
+                                  includeTrash: Boolean, cancel: CancellationSignal, places: Map<String, *>): List<Media> {
     val rows = ArrayList<Media>()
     for (base in collections) {
         // Seek by id so an insert at the head cannot shift the next window.
@@ -47,10 +47,12 @@ internal fun ContentResolver.index(collections: List<Uri>, requested: String, ty
                     if (!accepts(mime, requested, types)) continue
                     val collection = if (base == images) MediaStore.Images.Media.getContentUri(volume)
                         else MediaStore.Video.Media.getContentUri(volume)
-                    rows.add(Media(ContentUris.withAppendedId(collection, id).toString(), mime,
+                    val item = Media(ContentUris.withAppendedId(collection, id).toString(), mime,
                         mediaTime(cursor.getLong(3), cursor.getLong(10), cursor.getLong(11)),
                         cursor.getString(4).orEmpty(), cursor.getString(5).orEmpty(), cursor.getLong(6),
-                        cursor.getInt(7) == 1, cursor.getInt(8) == 1, cursor.getLong(9)))
+                        cursor.getInt(7) == 1, cursor.getInt(8) == 1, cursor.getLong(9), cursor.getLong(12))
+                    val place = if (places.isEmpty() || item.video) null else places[item.placeKey] as? String
+                    rows.add(if (place == null) item else item.copy(place = place))
                 }
                 cursor.count
             }

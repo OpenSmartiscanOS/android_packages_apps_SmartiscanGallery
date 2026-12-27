@@ -74,10 +74,14 @@ class GalleryActivity : Activity() {
     private var cropping = false
     private var editor: EditorPage? = null
     private var pendingLocation: Media? = null
+    private data class LocationChange(val item: Media, val point: GeoPoint?)
+    private var pendingWrite: LocationChange? = null
+    private var locationBusy = false
     internal val canModify get() = browser != null && !secure && !picker && !wallpaper
     internal fun background(task: () -> Unit) { worker.execute(task) }
     internal fun active(page: CropPage) = cropPage === page && !isFinishing && !isDestroyed
     private var asked = false
+    private val places by lazy { getSharedPreferences("places", MODE_PRIVATE) }
     private val prefs by lazy { getSharedPreferences("albums", MODE_PRIVATE) }
     private fun archived() = prefs.getStringSet(ARCHIVE, emptySet()).orEmpty()
     private fun granted(permission: String) = checkSelfPermission(permission) == PERMISSION_GRANTED
@@ -197,6 +201,7 @@ class GalleryActivity : Activity() {
     }
     override fun onDestroy() {
         if (secure) unregisterReceiver(off)
+        locationPage?.dismiss()
         editor?.close()
         preview?.close()
         browser?.close()
@@ -213,7 +218,10 @@ class GalleryActivity : Activity() {
         val offer = permissions.any { !granted(it) }
         val hidden = archived()
         worker.execute {
-            val data = try { contentResolver.index(collections, requested, types, !picker && !wallpaper, token) }
+            val data = try {
+                val names = if (canModify) places.all else emptyMap<String, String>()
+                contentResolver.index(collections, requested, types, !picker && !wallpaper, token, names)
+            }
                 catch (_: OperationCanceledException) { return@execute }
                 catch (_: Exception) { null }
             val lib = Library(data.orEmpty(), hidden)
@@ -222,6 +230,7 @@ class GalleryActivity : Activity() {
                 browser?.update(lib, offer, data == null)
                 preview?.let { viewer ->
                     if (!viewer.stillAllowed(lib)) {
+                        locationPage?.dismiss()
                         viewer.close()
                         preview = null
                         setContentView(browser!!.root)
@@ -295,9 +304,9 @@ class GalleryActivity : Activity() {
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
         if (code == 14) {
-            val item = pendingLocation
-            pendingLocation = null
-            if (result == RESULT_OK && item != null) showLocationEditor(item)
+            val change = pendingWrite
+            pendingWrite = null
+            if (result == RESULT_OK && change != null) commitLocation(change)
             return
         }
         if (result != RESULT_OK) return
@@ -319,8 +328,30 @@ class GalleryActivity : Activity() {
             browser?.back() != true -> finish()
         }
     }
+    private fun canEditLocation(item: Media) = !isDestroyed && !isFinishing && canModify && !cropping &&
+        !item.video && !item.trashed && Uri.parse(item.uri).authority == MediaStore.AUTHORITY &&
+        preview?.showingDetails(item) == true
+
     internal fun editLocation(item: Media) {
-        if (secure || !canModify || item.video || item.trashed || Uri.parse(item.uri).authority != MediaStore.AUTHORITY) return
+        if (!canEditLocation(item) || locationBusy || pendingLocation != null || pendingWrite != null) return
+        locationPage = LocationPage(this, item.place, browser!!.places(),
+            onName = { name ->
+                if (canEditLocation(item)) {
+                    places.edit().putString(item.placeKey, name).apply()
+                    reload()
+                }
+            },
+            onCoordinates = { editCoordinates(item) }
+        ).also { page ->
+            page.setOnDismissListener { if (locationPage === page) locationPage = null }
+            page.show()
+        }
+    }
+
+    private var locationPage: LocationPage? = null
+
+    private fun editCoordinates(item: Media) {
+        if (!canEditLocation(item)) return
         if (item.mime !in setOf("image/jpeg", "image/png", "image/webp")) {
             message("此图片格式不支持编辑拍摄地点")
             return
@@ -330,42 +361,24 @@ class GalleryActivity : Activity() {
             requestPermissions(arrayOf(ACCESS_MEDIA_LOCATION), 13)
             return
         }
-        val uri = Uri.parse(item.uri)
-        if (checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(), WRITE) != PERMISSION_GRANTED) {
-            try {
-                pendingLocation = item
-                val request = MediaStore.createWriteRequest(contentResolver, listOf(uri))
-                startIntentSenderForResult(request.intentSender, 14, null, 0, 0, 0)
-            } catch (_: Exception) {
-                pendingLocation = null
-                message("无法请求图片写入授权")
-            }
-            return
-        }
-        showLocationEditor(item)
-    }
-
-    private fun showLocationEditor(item: Media) {
-        val uri = Uri.parse(item.uri)
+        locationBusy = true
+        val uri = MediaStore.setRequireOriginal(Uri.parse(item.uri))
         background {
-            val point = mediaOrNull {
-                contentResolver.openFileDescriptor(MediaStore.setRequireOriginal(uri), "r")?.use { fd ->
-                    val exif = android.media.ExifInterface(fd.fileDescriptor)
-                    val pair = FloatArray(2)
-                    if (exif.getLatLong(pair)) GeoPoint(pair[0].toDouble(), pair[1].toDouble()) else null
-                }
-            }
+            val exif = mediaOrNull { contentResolver.openInputStream(uri)?.use { android.media.ExifInterface(it) } }
+            val point = exif?.point()
             runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
+                locationBusy = false
+                if (!canEditLocation(item)) return@runOnUiThread
+                if (exif == null) return@runOnUiThread message("无法读取拍摄地点")
                 val latitude = EditText(this).apply {
                     hint = "纬度（-90 至 90）"
                     inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL or android.text.InputType.TYPE_NUMBER_FLAG_SIGNED
-                    point?.let { setText(it.latitude.toString()) }
+                    point?.let { setText(it.latitude.toBigDecimal().toPlainString()) }
                 }
                 val longitude = EditText(this).apply {
                     hint = "经度（-180 至 180）"
                     inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL or android.text.InputType.TYPE_NUMBER_FLAG_SIGNED
-                    point?.let { setText(it.longitude.toString()) }
+                    point?.let { setText(it.longitude.toBigDecimal().toPlainString()) }
                 }
                 val fields = column().apply {
                     setPadding(p(32), p(12), p(32), 0)
@@ -387,65 +400,59 @@ class GalleryActivity : Activity() {
                                 return@setOnClickListener
                             }
                             dialog.dismiss()
-                            background {
-                                val saved = mediaOrNull {
-                                    contentResolver.openFileDescriptor(uri, "rw")?.use { fd ->
-                                        val exif = android.media.ExifInterface(fd.fileDescriptor)
-                                        if (next == null) {
-                                            listOf(android.media.ExifInterface.TAG_GPS_LATITUDE,
-                                                android.media.ExifInterface.TAG_GPS_LATITUDE_REF,
-                                                android.media.ExifInterface.TAG_GPS_LONGITUDE,
-                                                android.media.ExifInterface.TAG_GPS_LONGITUDE_REF,
-                                                android.media.ExifInterface.TAG_GPS_ALTITUDE,
-                                                android.media.ExifInterface.TAG_GPS_ALTITUDE_REF,
-                                                android.media.ExifInterface.TAG_GPS_DATESTAMP,
-                                                android.media.ExifInterface.TAG_GPS_TIMESTAMP,
-                                                android.media.ExifInterface.TAG_GPS_PROCESSING_METHOD,
-                                                android.media.ExifInterface.TAG_GPS_SPEED,
-                                                android.media.ExifInterface.TAG_GPS_SPEED_REF,
-                                                android.media.ExifInterface.TAG_GPS_TRACK,
-                                                android.media.ExifInterface.TAG_GPS_TRACK_REF).forEach { exif.setAttribute(it, null) }
-                                        } else {
-                                            exif.setAttribute(android.media.ExifInterface.TAG_GPS_LATITUDE,
-                                                exifCoordinate(kotlin.math.abs(next.latitude)))
-                                            exif.setAttribute(android.media.ExifInterface.TAG_GPS_LATITUDE_REF,
-                                                if (next.latitude < 0) "S" else "N")
-                                            exif.setAttribute(android.media.ExifInterface.TAG_GPS_LONGITUDE,
-                                                exifCoordinate(kotlin.math.abs(next.longitude)))
-                                            exif.setAttribute(android.media.ExifInterface.TAG_GPS_LONGITUDE_REF,
-                                                if (next.longitude < 0) "W" else "E")
-                                        }
-                                        exif.saveAttributes()
-                                        true
-                                    } ?: false
-                                } == true
-                                runOnUiThread {
-                                    if (saved) {
-                                        message("拍摄地点已更新")
-                                        preview?.refreshDetails()
-                                    } else message("无法保存拍摄地点")
-                                }
-                            }
+                            if (next != point || next == null) requestLocationWrite(LocationChange(item, next))
                         }
                     }
             }
         }
     }
 
-    private fun exifCoordinate(value: Double): String {
-        val degrees = kotlin.math.floor(value).toInt()
-        val minutesValue = (value - degrees) * 60.0
-        val minutes = kotlin.math.floor(minutesValue).toInt()
-        val seconds = (minutesValue - minutes) * 60.0
-        return "${degrees}/1,${minutes}/1,${(seconds * 1_000_000).toLong()}/1000000"
+    private fun requestLocationWrite(change: LocationChange) {
+        if (!canEditLocation(change.item) || !granted(ACCESS_MEDIA_LOCATION)) return
+        val uri = Uri.parse(change.item.uri)
+        locationBusy = true
+        background {
+            val writable = mediaOrNull {
+                checkContentUriPermissionFull(uri, android.os.Process.myPid(), android.os.Process.myUid(), WRITE) == PERMISSION_GRANTED
+            } == true
+            runOnUiThread {
+                locationBusy = false
+                if (!canEditLocation(change.item)) return@runOnUiThread
+                if (writable) return@runOnUiThread commitLocation(change)
+                try {
+                    pendingWrite = change
+                    val request = MediaStore.createWriteRequest(contentResolver, listOf(uri))
+                    startIntentSenderForResult(request.intentSender, 14, null, 0, 0, 0)
+                } catch (_: Exception) {
+                    pendingWrite = null
+                    message("无法请求图片写入授权")
+                }
+            }
+        }
     }
+
+    private fun commitLocation(change: LocationChange) {
+        if (!canEditLocation(change.item) || !granted(ACCESS_MEDIA_LOCATION)) return
+        locationBusy = true
+        background {
+            val saved = mediaOrNull { saveLocation(change.item, change.point) } != null
+            runOnUiThread {
+                locationBusy = false
+                if (!isDestroyed && !isFinishing) {
+                    message(if (saved) "拍摄地点已更新" else "无法保存拍摄地点")
+                    if (saved && canEditLocation(change.item)) preview?.refreshDetails()
+                }
+            }
+        }
+    }
+
     override fun onRequestPermissionsResult(code: Int, names: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, names, results)
         if (code == 13) {
             val item = pendingLocation
             pendingLocation = null
-            if (results.firstOrNull() == PERMISSION_GRANTED && item != null) editLocation(item)
-            else preview?.refreshDetails()
+            preview?.refreshDetails()
+            if (results.firstOrNull() == PERMISSION_GRANTED && item != null) editCoordinates(item)
         }
     }
     internal fun favorite(item: Media) {

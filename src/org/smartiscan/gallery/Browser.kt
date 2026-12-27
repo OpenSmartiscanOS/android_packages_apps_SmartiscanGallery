@@ -117,6 +117,7 @@ internal class Browser(private val a: GalleryActivity, private val pick: Boolean
         offset = previous?.second ?: 0
         render()
     }
+    fun places() = lib.places
     fun unselect() { remember(); selected.clear(); selecting = pick; render() }
     fun back(): Boolean {
         when {
@@ -242,7 +243,7 @@ internal class Browser(private val a: GalleryActivity, private val pick: Boolean
             val zone = ZoneId.systemDefault()
             val today = LocalDate.now(zone)
             visible = lib.byKey[album]?.items ?: when (tab) {
-                2 -> lib.files.filter { it.name.contains(query, true) || it.label.contains(query, true) || it.day(zone).toString().contains(query) }
+                2 -> lib.files.filter { it.matches(query, zone) }
                 else -> lib.files.filter { it.matches(filter) }
             }
             val grouped = !pick && album == null

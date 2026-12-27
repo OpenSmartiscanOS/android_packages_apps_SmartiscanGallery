@@ -67,4 +67,19 @@ class LibraryTest {
         assertEquals("video/*", shareType(listOf(video)))
         assertEquals("*/*", shareType(listOf(video, photo(1))))
     }
+    @Test fun placeNamesAreScopedToAccessibleNonTrashedRows() {
+        val first = photo(1).copy(place = "Lake View", added = 7)
+        val lib = Library(listOf(first, photo(2).copy(place = first.place),
+            photo(3).copy(place = "Removed", trashed = true), photo(4)), emptySet())
+        assertEquals(listOf("Lake View"), lib.places)
+        assertEquals(2, lib.files.count { it.matches("lake", ZoneId.of("UTC")) })
+        assertFalse(first.matches("Removed", ZoneId.of("UTC")))
+    }
+
+    @Test fun locationKeySurvivesEditsButNotRowReuseOrVolumeChange() {
+        val first = photo(1).copy(added = 7)
+        assertEquals(first.placeKey, first.copy(generation = 9, name = "rename.png").placeKey)
+        assertNotEquals(first.placeKey, first.copy(added = 8).placeKey)
+        assertNotEquals(first.placeKey, photo(1, volume = "external_sd").copy(added = 7).placeKey)
+    }
 }

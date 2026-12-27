@@ -47,7 +47,7 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
         val updated = byUri[old.uri] ?: return false
         items = items.mapNotNull { byUri[it.uri] }
         index = items.indexOf(updated)
-        if (suspended || old.generation != updated.generation) {
+        if (suspended || old.generation != updated.generation || old.place != updated.place) {
             val show = details
             suspended = false
             display()
@@ -95,6 +95,7 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
         showDetails(false)
         return true
     }
+fun showingDetails(item: Media) = !closed && details && current == item
     fun refreshDetails() { if (details && !suspended) showDetails(true) }
     private fun showDetails(show: Boolean) {
         if (secure || closed) return
@@ -269,29 +270,35 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
     }
 }
 
-private const val REQUEST_LOCATION = "允许读取拍摄地点"
+
 
 private fun readFields(a: GalleryActivity, item: Media): Map<String, String> {
     val resolver = a.contentResolver
     val uri = Uri.parse(item.uri)
     var name = item.name
     var size = ""
+    var dimensions = ""
+    val local = a.canModify && !item.video && uri.authority == MediaStore.AUTHORITY
+    val projection = if (local) arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE,
+        MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT)
+        else arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
     mediaOrNull {
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
+        resolver.query(uri, projection, null, null, null)?.use {
             if (it.moveToFirst()) {
                 name = it.getString(0) ?: name
+                if (local && it.getInt(2) > 0 && it.getInt(3) > 0) dimensions = "${it.getInt(2)} × ${it.getInt(3)}"
                 if (!it.isNull(1)) size = Formatter.formatFileSize(a, it.getLong(1))
             }
         }
     }
-    val local = a.canModify && !item.video && uri.authority == MediaStore.AUTHORITY
     val location = local && a.checkSelfPermission(ACCESS_MEDIA_LOCATION) == PERMISSION_GRANTED
     val original = if (location) MediaStore.setRequireOriginal(uri) else uri
     fun readExif(input: Uri) = mediaOrNull { resolver.openInputStream(input)?.use { ExifInterface(it) } }
     val exif = if (item.video) null else readExif(original) ?: if (location) readExif(uri) else null
     val coordinates = FloatArray(2)
     val place = when {
-        local && !location -> REQUEST_LOCATION
+        local && item.place.isNotBlank() -> item.place
+        local && !location -> "点击添加地点"
         exif?.getLatLong(coordinates) == true -> "%.6f, %.6f".format(coordinates[0], coordinates[1])
         else -> "没有位置信息"
     }
@@ -302,6 +309,6 @@ private fun readFields(a: GalleryActivity, item: Media): Map<String, String> {
     return linkedMapOf("名称" to name, "路径" to item.path, "创建时间" to date,
         "ISO" to attr(ExifInterface.TAG_ISO_SPEED_RATINGS), "光圈" to attr(ExifInterface.TAG_F_NUMBER),
         "快门速度" to attr(ExifInterface.TAG_EXPOSURE_TIME), "测光模式" to attr(ExifInterface.TAG_METERING_MODE),
-        "尺寸" to if (w.isEmpty() || h.isEmpty()) "" else "$w × $h", "大小" to size,
+        "尺寸" to if ((w.toIntOrNull() ?: 0) > 0 && (h.toIntOrNull() ?: 0) > 0) "$w × $h" else dimensions, "大小" to size,
         "机型" to attr(ExifInterface.TAG_MODEL), "拍摄地点" to place, "描述" to attr(ExifInterface.TAG_IMAGE_DESCRIPTION))
 }

@@ -33,8 +33,12 @@ internal fun mediaTime(taken: Long, modified: Long, added: Long): Long {
 
 internal data class Media(
     val uri: String, val mime: String, val time: Long, val path: String, val name: String,
-    val generation: Long, val favorite: Boolean, val trashed: Boolean, val duration: Long
+    val generation: Long, val favorite: Boolean, val trashed: Boolean, val duration: Long,
+    val added: Long = 0, val place: String = ""
 ) {
+    val placeKey get() = "$uri#$added"
+    fun matches(query: String, zone: ZoneId) = name.contains(query, true) || label.contains(query, true) ||
+        place.contains(query, true) || day(zone).toString().contains(query)
     val video = mime.startsWith("video/")
     val folder = path.trim('/').lowercase()
     val bucket = uri.removePrefix("content://media/").substringBefore('/') + ":" + folder
@@ -54,6 +58,7 @@ internal data class Album(val key: String, val title: String, val items: List<Me
 internal class Library(rows: List<Media>, archived: Set<String>) {
     val files = rows.filterNot { it.trashed }.sortedWith(compareByDescending<Media> { it.time }
         .thenByDescending { it.uri.substringAfterLast('/').toLongOrNull() }.thenBy { it.uri })
+    val places by lazy { files.mapNotNull { it.place.takeIf(String::isNotBlank) }.distinct() }
     val trash = rows.filter { it.trashed }.sortedByDescending { it.time }
     private val folders = files.groupBy { it.bucket }.map { (key, items) ->
         Album(key, items.first().label, items, items.first().system)
