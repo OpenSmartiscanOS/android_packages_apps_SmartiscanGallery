@@ -3,7 +3,6 @@ package org.smartiscan.gallery
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
-import android.provider.MediaStore
 import android.view.Gravity
 import android.widget.TextView
 
@@ -12,7 +11,7 @@ class GalleryActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val title = when (intent?.action) {
-            MediaStore.ACTION_PICK, IntentActions.GET_CONTENT -> "选择照片"
+            Intent.ACTION_PICK, IntentActions.GET_CONTENT -> "选择照片"
             IntentActions.CROP -> "裁剪图片"
             else -> "相册"
         }
