@@ -116,7 +116,7 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
                     setPadding(a.p(45), a.p(80), a.p(40), a.p(80))
                     fields.forEach { (key, value) ->
                         addView(LinearLayout(a).apply {
-                            if (key == "拍摄地点" && value == REQUEST_LOCATION) setOnClickListener { a.requestLocation() }
+                            if (key == "拍摄地点" && a.canModify && !item.video && !item.trashed) setOnClickListener { a.editLocation(item) }
                             addView(a.label(key, 31).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL; setTextColor(Color.GRAY) }, a.p(190), -1)
                             fill(a.label(value.ifBlank { "-" }, 31).apply {
                                 gravity = Gravity.START or Gravity.CENTER_VERTICAL

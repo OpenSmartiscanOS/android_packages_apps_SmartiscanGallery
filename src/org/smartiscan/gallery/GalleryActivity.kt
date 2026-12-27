@@ -73,6 +73,7 @@ class GalleryActivity : Activity() {
     private var cropPage: CropPage? = null
     private var cropping = false
     private var editor: EditorPage? = null
+    private var pendingLocation: Media? = null
     internal val canModify get() = browser != null && !secure && !picker && !wallpaper
     internal fun background(task: () -> Unit) { worker.execute(task) }
     internal fun active(page: CropPage) = cropPage === page && !isFinishing && !isDestroyed
@@ -293,6 +294,12 @@ class GalleryActivity : Activity() {
     @Deprecated("Platform result callback")
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
+        if (code == 14) {
+            val item = pendingLocation
+            pendingLocation = null
+            if (result == RESULT_OK && item != null) showLocationEditor(item)
+            return
+        }
         if (result != RESULT_OK) return
         if (code == 11) browser?.unselect()
         if (code == 11 || code == 12) reload()
@@ -312,12 +319,134 @@ class GalleryActivity : Activity() {
             browser?.back() != true -> finish()
         }
     }
-    internal fun requestLocation() {
-        if (canModify && !granted(ACCESS_MEDIA_LOCATION)) requestPermissions(arrayOf(ACCESS_MEDIA_LOCATION), 13)
+    internal fun editLocation(item: Media) {
+        if (secure || !canModify || item.video || item.trashed || Uri.parse(item.uri).authority != MediaStore.AUTHORITY) return
+        if (item.mime !in setOf("image/jpeg", "image/png", "image/webp")) {
+            message("此图片格式不支持编辑拍摄地点")
+            return
+        }
+        if (!granted(ACCESS_MEDIA_LOCATION)) {
+            pendingLocation = item
+            requestPermissions(arrayOf(ACCESS_MEDIA_LOCATION), 13)
+            return
+        }
+        val uri = Uri.parse(item.uri)
+        if (checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(), WRITE) != PERMISSION_GRANTED) {
+            try {
+                pendingLocation = item
+                val request = MediaStore.createWriteRequest(contentResolver, listOf(uri))
+                startIntentSenderForResult(request.intentSender, 14, null, 0, 0, 0)
+            } catch (_: Exception) {
+                pendingLocation = null
+                message("无法请求图片写入授权")
+            }
+            return
+        }
+        showLocationEditor(item)
+    }
+
+    private fun showLocationEditor(item: Media) {
+        val uri = Uri.parse(item.uri)
+        background {
+            val point = mediaOrNull {
+                contentResolver.openFileDescriptor(MediaStore.setRequireOriginal(uri), "r")?.use { fd ->
+                    val exif = android.media.ExifInterface(fd.fileDescriptor)
+                    val pair = FloatArray(2)
+                    if (exif.getLatLong(pair)) GeoPoint(pair[0].toDouble(), pair[1].toDouble()) else null
+                }
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val latitude = EditText(this).apply {
+                    hint = "纬度（-90 至 90）"
+                    inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL or android.text.InputType.TYPE_NUMBER_FLAG_SIGNED
+                    point?.let { setText(it.latitude.toString()) }
+                }
+                val longitude = EditText(this).apply {
+                    hint = "经度（-180 至 180）"
+                    inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL or android.text.InputType.TYPE_NUMBER_FLAG_SIGNED
+                    point?.let { setText(it.longitude.toString()) }
+                }
+                val fields = column().apply {
+                    setPadding(p(32), p(12), p(32), 0)
+                    addView(latitude, -1, p(100))
+                    addView(longitude, -1, p(100))
+                }
+                AlertDialog.Builder(this).setTitle("编辑拍摄地点")
+                    .setMessage("输入坐标，清空两项可移除地点信息。")
+                    .setView(fields)
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("保存", null)
+                    .show().also { dialog ->
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                            val lat = latitude.text.toString().trim()
+                            val lon = longitude.text.toString().trim()
+                            val next = if (lat.isEmpty() && lon.isEmpty()) null else GeoPoint.parse(lat, lon)
+                            if ((lat.isNotEmpty() || lon.isNotEmpty()) && next == null) {
+                                message("请输入有效的纬度和经度")
+                                return@setOnClickListener
+                            }
+                            dialog.dismiss()
+                            background {
+                                val saved = mediaOrNull {
+                                    contentResolver.openFileDescriptor(uri, "rw")?.use { fd ->
+                                        val exif = android.media.ExifInterface(fd.fileDescriptor)
+                                        if (next == null) {
+                                            listOf(android.media.ExifInterface.TAG_GPS_LATITUDE,
+                                                android.media.ExifInterface.TAG_GPS_LATITUDE_REF,
+                                                android.media.ExifInterface.TAG_GPS_LONGITUDE,
+                                                android.media.ExifInterface.TAG_GPS_LONGITUDE_REF,
+                                                android.media.ExifInterface.TAG_GPS_ALTITUDE,
+                                                android.media.ExifInterface.TAG_GPS_ALTITUDE_REF,
+                                                android.media.ExifInterface.TAG_GPS_DATESTAMP,
+                                                android.media.ExifInterface.TAG_GPS_TIMESTAMP,
+                                                android.media.ExifInterface.TAG_GPS_PROCESSING_METHOD,
+                                                android.media.ExifInterface.TAG_GPS_SPEED,
+                                                android.media.ExifInterface.TAG_GPS_SPEED_REF,
+                                                android.media.ExifInterface.TAG_GPS_TRACK,
+                                                android.media.ExifInterface.TAG_GPS_TRACK_REF).forEach { exif.setAttribute(it, null) }
+                                        } else {
+                                            exif.setAttribute(android.media.ExifInterface.TAG_GPS_LATITUDE,
+                                                exifCoordinate(kotlin.math.abs(next.latitude)))
+                                            exif.setAttribute(android.media.ExifInterface.TAG_GPS_LATITUDE_REF,
+                                                if (next.latitude < 0) "S" else "N")
+                                            exif.setAttribute(android.media.ExifInterface.TAG_GPS_LONGITUDE,
+                                                exifCoordinate(kotlin.math.abs(next.longitude)))
+                                            exif.setAttribute(android.media.ExifInterface.TAG_GPS_LONGITUDE_REF,
+                                                if (next.longitude < 0) "W" else "E")
+                                        }
+                                        exif.saveAttributes()
+                                        true
+                                    } ?: false
+                                } == true
+                                runOnUiThread {
+                                    if (saved) {
+                                        message("拍摄地点已更新")
+                                        preview?.refreshDetails()
+                                    } else message("无法保存拍摄地点")
+                                }
+                            }
+                        }
+                    }
+            }
+        }
+    }
+
+    private fun exifCoordinate(value: Double): String {
+        val degrees = kotlin.math.floor(value).toInt()
+        val minutesValue = (value - degrees) * 60.0
+        val minutes = kotlin.math.floor(minutesValue).toInt()
+        val seconds = (minutesValue - minutes) * 60.0
+        return "${degrees}/1,${minutes}/1,${(seconds * 1_000_000).toLong()}/1000000"
     }
     override fun onRequestPermissionsResult(code: Int, names: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, names, results)
-        if (code == 13) preview?.refreshDetails()
+        if (code == 13) {
+            val item = pendingLocation
+            pendingLocation = null
+            if (results.firstOrNull() == PERMISSION_GRANTED && item != null) editLocation(item)
+            else preview?.refreshDetails()
+        }
     }
     internal fun favorite(item: Media) {
         if (!canModify || item.trashed) return
