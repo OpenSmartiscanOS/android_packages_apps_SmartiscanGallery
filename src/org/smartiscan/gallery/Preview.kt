@@ -353,9 +353,10 @@ private fun readFields(a: GalleryActivity, item: Media): Map<String, String> {
         }
     }
     val location = local && a.checkSelfPermission(ACCESS_MEDIA_LOCATION) == PERMISSION_GRANTED
+    if (item.video) return resolver.videoDetails(item, name, size)
     val original = if (location) MediaStore.setRequireOriginal(uri) else uri
     fun readExif(input: Uri) = mediaOrNull { resolver.openInputStream(input)?.use { ExifInterface(it) } }
-    val exif = if (item.video) null else readExif(original) ?: if (location) readExif(uri) else null
+    val exif = readExif(original) ?: if (location) readExif(uri) else null
     val coordinates = FloatArray(2)
     val place = when {
         local && item.place.isNotBlank() -> item.place

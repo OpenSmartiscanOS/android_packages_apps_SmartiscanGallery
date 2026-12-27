@@ -26,7 +26,7 @@ internal data class VideoSource(val video: Int, val audio: Int?, val duration: L
 }
 
 // Keep reads on the granted descriptor, including offsets from asset providers.
-private inline fun <T> ContentResolver.extract(uri: Uri, block: (MediaExtractor) -> T): T {
+internal inline fun <T> ContentResolver.extract(uri: Uri, block: (MediaExtractor) -> T): T {
     val extractor = MediaExtractor()
     try {
         checkNotNull(openAssetFileDescriptor(uri, "r")).use { extractor.setDataSource(it) }
