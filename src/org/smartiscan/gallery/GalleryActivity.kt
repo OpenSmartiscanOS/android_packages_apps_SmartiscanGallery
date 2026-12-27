@@ -73,6 +73,7 @@ class GalleryActivity : Activity() {
     private var cropPage: CropPage? = null
     private var cropping = false
     private var editor: EditorPage? = null
+    private var videoEditor: VideoEditorPage? = null
     private var pendingLocation: Media? = null
     private data class LocationChange(val item: Media, val point: GeoPoint?)
     private var pendingWrite: LocationChange? = null
@@ -148,6 +149,14 @@ class GalleryActivity : Activity() {
                 if (Thread.interrupted()) return@execute
                 if (!allowed(uri, READ)) return@mapNotNull null
                 val mime = try { contentResolver.getType(uri) ?: intent.type } catch (_: Exception) { null }
+                if (mime?.startsWith("video/") == true && uri.authority == MediaStore.AUTHORITY &&
+                    uri.pathSegments.getOrNull(1) in setOf("video", "file")) {
+                    val trashed = mediaOrNull {
+                        contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.IS_TRASHED), null, null, null)
+                            ?.use { it.moveToFirst() && it.getInt(0) != 0 }
+                    }
+                    if (trashed == true) return@mapNotNull null
+                }
                 if (mime == null || !(mime.startsWith("image/") || mime.startsWith("video/"))) null
                 else Media(uri.toString(), mime, 0, "", "", 0, false, false, 0)
             }
@@ -184,6 +193,7 @@ class GalleryActivity : Activity() {
     }
     override fun onPause() {
         foreground = false
+        videoEditor?.pause()
         preview?.pause()
         if (secure) { preview?.close(); finish() }
         super.onPause()
@@ -202,6 +212,8 @@ class GalleryActivity : Activity() {
     override fun onDestroy() {
         if (secure) unregisterReceiver(off)
         locationPage?.dismiss()
+        videoEditor?.close()
+        videoEditor = null
         editor?.close()
         preview?.close()
         browser?.close()
@@ -317,6 +329,7 @@ class GalleryActivity : Activity() {
 
     internal fun goBack() {
         when {
+            videoEditor != null -> videoEditor?.back()
             editor != null -> editor?.back()
             cropping -> cancelCrop()
             preview?.back() == true -> Unit
@@ -463,18 +476,25 @@ class GalleryActivity : Activity() {
         } catch (_: Exception) { message("无法更改收藏状态") }
     }
     internal fun edit(item: Media, angle: Int) {
-        if (secure || preview == null || item.video || item.trashed || cropping) return
+        if (secure || preview == null || item.trashed || cropping || picker || wallpaper) return
         cropping = true
         signal?.cancel()
         preview?.pause()
-        editor = EditorPage(this, item, angle)
-        setContentView(editor!!.root)
+        if (item.video) {
+            videoEditor = VideoEditorPage(this, item)
+            setContentView(videoEditor!!.root)
+        } else {
+            editor = EditorPage(this, item, angle)
+            setContentView(editor!!.root)
+        }
         window.insetsController?.apply {
             systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             hide(WindowInsets.Type.systemBars())
         }
     }
     internal fun finishEditor() {
+        videoEditor?.close()
+        videoEditor = null
         editor?.close()
         editor = null
         window.insetsController?.apply {

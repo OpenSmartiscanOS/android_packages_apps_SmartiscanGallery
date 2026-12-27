@@ -1,11 +1,14 @@
 package org.smartiscan.gallery
 
 import android.Manifest.permission.ACCESS_MEDIA_LOCATION
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.pm.PackageManager.PERMISSION_GRANTED
 import android.provider.MediaStore
 import android.graphics.Color
 import android.graphics.drawable.Animatable
 import android.media.ExifInterface
+import android.media.MediaPlayer
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.text.format.Formatter
@@ -27,6 +30,8 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
     @Volatile private var generation = 0
     private var video: VideoView? = null
     private var playVideo = true
+    private var videoPosition = 0
+    private var videoEnded = false
     private var image: ImageView? = null
     private var closed = false
     private var suspended = false
@@ -50,7 +55,7 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
         if (suspended || old.generation != updated.generation || old.place != updated.place) {
             val show = details
             suspended = false
-            display()
+            display(restoreVideo = old.generation == updated.generation && old.added == updated.added)
             if (show) showDetails(true)
         } else { controls(); resume() }
         return true
@@ -74,17 +79,42 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
                     image?.let { it.rotation = angle.toFloat(); resetZoom(it) }
                 })
                 if (canModify) footer.fill(label(if (item.favorite) "★" else "☆", 56) { favorite(item) })
-                if (!item.video) footer.fill(label("编辑") { edit(item, angle) })
+                footer.fill(label("编辑") { edit(item, angle) })
                 footer.fill(label("更多") { more(item) })
             }
         }
         showBars()
     }
     private fun more(item: Media) {
-        val choices = if (item.video) arrayOf("详细信息") else arrayOf("详细信息", "设为壁纸")
+        val choices = when {
+            !item.video -> arrayOf("详细信息", "设为壁纸")
+            !secure && !item.trashed -> arrayOf("详细信息", "播放器打开")
+            else -> arrayOf("详细信息")
+        }
         android.app.AlertDialog.Builder(a).setItems(choices) { _, i ->
-            if (i == 0) showDetails(true) else a.setBackgroundImage(item)
+            if (closed || current.uri != item.uri || secure || current.trashed) return@setItems
+            when {
+                i == 0 -> showDetails(true)
+                item.video -> openPlayer(item)
+                else -> a.setBackgroundImage(item)
+            }
         }.show()
+    }
+    private fun openPlayer(item: Media) {
+        val uri = Uri.parse(item.uri)
+        if (uri.scheme != "content") return
+        val request = Intent(Intent.ACTION_VIEW).apply {
+            setPackage("org.smartiscan.video")
+            setDataAndType(uri, item.mime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            a.startActivity(request)
+        } catch (_: ActivityNotFoundException) {
+            a.message("播放器不可用")
+        } catch (_: SecurityException) {
+            a.message("无法在播放器中打开此视频")
+        }
     }
     private fun showBars() {
         header.visibility = if (bars) View.VISIBLE else View.GONE
@@ -95,7 +125,7 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
         showDetails(false)
         return true
     }
-fun showingDetails(item: Media) = !closed && details && current == item
+    fun showingDetails(item: Media) = !closed && details && current == item
     fun refreshDetails() { if (details && !suspended) showDetails(true) }
     private fun showDetails(show: Boolean) {
         if (secure || closed) return
@@ -144,14 +174,20 @@ fun showingDetails(item: Media) = !closed && details && current == item
         panel.removeAllViews()
         clear()
     }
-    fun pause() { video?.pause(); (image?.drawable as? Animatable)?.stop() }
+    fun pause() {
+        video?.let {
+            it.pause()
+            if (!videoEnded && it.duration > 0) videoPosition = it.currentPosition
+        }
+        (image?.drawable as? Animatable)?.stop()
+    }
     fun resume() {
         if (!a.foreground || closed) return
         if (playVideo) video?.start()
         (image?.drawable as? Animatable)?.start()
     }
     fun close() { closed = true; clear() }
-    private fun display() {
+    private fun display(restoreVideo: Boolean = false) {
         clear()
         details = false
         panel.visibility = View.GONE
@@ -169,8 +205,28 @@ fun showingDetails(item: Media) = !closed && details && current == item
             stage.addView(player, Frame(-1, -1, Gravity.CENTER))
             // VideoView can finish preparing before the launch window receives focus.
             // Queue playback on the view and let pause() cancel pending starts.
-            playVideo = true
-            player.setOnCompletionListener { if (id == generation) playVideo = false }
+            if (!restoreVideo) {
+                playVideo = true
+                videoEnded = false
+                videoPosition = 0
+            }
+            // A recreated surface has no frame when the preview was paused or finished.
+            player.setOnPreparedListener { mp ->
+                if (id == generation && (!playVideo || videoPosition > 0)) {
+                    mp.seekTo(videoPosition.toLong(), MediaPlayer.SEEK_CLOSEST)
+                }
+            }
+            player.setOnCompletionListener {
+                if (id == generation) {
+                    playVideo = false
+                    videoEnded = true
+                    videoPosition = 0
+                    a.background {
+                        val last = mediaOrNull { a.contentResolver.lastFrameMillis(uri) } ?: return@background
+                        a.runOnUiThread { if (id == generation && videoEnded) videoPosition = last }
+                    }
+                }
+            }
             player.setOnErrorListener { _, _, _ -> if (id == generation) a.message("无法播放视频"); true }
             player.setVideoURI(uri)
             resume()
@@ -243,6 +299,11 @@ fun showingDetails(item: Media) = !closed && details && current == item
             if (details) { showDetails(false); return true }
             video?.let {
                 playVideo = !playVideo
+                if (playVideo && videoEnded) {
+                    videoEnded = false
+                    videoPosition = 0
+                    it.seekTo(0)
+                }
                 if (playVideo) resume() else it.pause()
             }
             bars = !bars
