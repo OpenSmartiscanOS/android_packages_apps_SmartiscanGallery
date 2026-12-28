@@ -61,11 +61,12 @@ internal class Browser(private val a: GalleryActivity, private val pick: Boolean
     private val page get() = album ?: "$tab-$filter"
     private val adapter = Rows()
     private val themes = ThemeManager.from(a)
-    private val listener = ThemeManager.ThemeListener { remember(); render() }
+    private val listener = ThemeManager.ThemeListener { remember(); list.applyTheme(themes); render() }
     init {
         root.addView(top, -1, -2)
         root.addView(list, LP(-1, 0, 1f))
         root.addView(bottom, -1, -2)
+        list.applyTheme(themes)
         list.adapter = adapter
         list.setRecyclerListener { row -> (row as? Tiles)?.clear() }
         themes.addListener(a.mainExecutor, listener)

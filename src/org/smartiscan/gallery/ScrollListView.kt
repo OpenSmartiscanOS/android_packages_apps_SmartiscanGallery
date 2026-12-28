@@ -4,9 +4,12 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.drawable.Drawable
+import android.view.animation.AccelerateInterpolator
 import android.util.AttributeSet
 import android.widget.AbsListView
 import android.widget.ListView
+import org.smartiscan.sdk.theme.ThemeManager
 import org.smartiscan.ui.Design
 
 
@@ -18,6 +21,8 @@ internal class ScrollListView @JvmOverloads constructor(
     private val bounds = RectF()
     private val thumbWidth = Design.px(context, 26f)
     private val minThumbHeight = Design.px(context, 50f)
+    private val fade = AccelerateInterpolator(4f)
+    private var texture: ScrollTexture? = null
     private var dimStart = -1L
     private var visibleUntil = -1L
 
@@ -45,33 +50,58 @@ internal class ScrollListView @JvmOverloads constructor(
         })
     }
 
-    private val redraw = object : Runnable {
-        override fun run() {
-            if (android.os.SystemClock.uptimeMillis() < visibleUntil) {
-                postInvalidateOnAnimation()
-                postDelayed(this, 16L)
-            } else {
-                postInvalidateOnAnimation()
-            }
-        }
+    private val redraw = Runnable { postInvalidateOnAnimation() }
+
+    fun applyTheme(themes: ThemeManager) {
+        val top = themes.getDrawable("app.gallery.scrollbar.top")?.mutate()
+        val middle = themes.getDrawable("app.gallery.scrollbar.middle")?.mutate()
+        val bottom = themes.getDrawable("app.gallery.scrollbar.bottom")?.mutate()
+        texture = if (top != null && middle != null && bottom != null) {
+            ScrollTexture(top, middle, bottom)
+        } else null
+        invalidate()
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(redraw)
+        visibleUntil = -1L
+        super.onDetachedFromWindow()
     }
 
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
-        val range = computeVerticalScrollRange()
-        val viewport = height - paddingTop - paddingBottom
-        if (width <= 0 || viewport <= 0 || range <= viewport) return
         val now = android.os.SystemClock.uptimeMillis()
-        if (now >= visibleUntil) return
-        val alpha = if (now <= dimStart) 1f else {
-            val t = ((now - dimStart).toFloat() / 1800f).coerceIn(0f, 1f)
-            (1f - t).coerceIn(0f, 1f).let { it * it * it * it }
+        if (now >= visibleUntil || width <= 0) return
+        val thumb = scrollThumb(height - paddingTop - paddingBottom, computeVerticalScrollRange(),
+            computeVerticalScrollOffset(), minThumbHeight, computeVerticalScrollExtent()) ?: return
+        val alpha = fade.getInterpolation((1f - (now - dimStart) / 1800f).coerceIn(0f, 1f))
+        val top = paddingTop + thumb.top
+        if (texture?.draw(canvas, width, top, thumb.height, alpha) != true) {
+            paint.alpha = (0x99 * alpha).toInt()
+            bounds.set((width - thumbWidth).toFloat(), top.toFloat(), width.toFloat(), (top + thumb.height).toFloat())
+            canvas.drawRoundRect(bounds, thumbWidth / 2f, thumbWidth / 2f, paint)
         }
-        val thumb = scrollThumb(viewport, range, computeVerticalScrollOffset(), minThumbHeight) ?: return
-        val top = (paddingTop + thumb.top).toFloat()
-        paint.alpha = (0x99 * alpha).toInt().coerceIn(0, 0x99)
-        bounds.set(width - thumbWidth.toFloat(), top, width.toFloat(), top + thumb.height)
-        canvas.drawRoundRect(bounds, thumbWidth / 2f, thumbWidth / 2f, paint)
-        if (now > dimStart) postInvalidateOnAnimation()
+        if (now >= dimStart) postInvalidateOnAnimation()
+    }
+
+    private class ScrollTexture(val start: Drawable, val center: Drawable, val end: Drawable) {
+        fun draw(canvas: Canvas, right: Int, top: Int, height: Int, opacity: Float): Boolean {
+            val width = center.intrinsicWidth
+            val first = start.intrinsicHeight
+            val last = end.intrinsicHeight
+            if (width !in 1..right || first <= 0 || last <= 0 || first + last >= height) return false
+            val left = right - width
+            val bottom = top + height
+            val alpha = (255 * opacity).toInt()
+            fun drawPart(part: Drawable, y: Int, limit: Int) {
+                part.setBounds(left, y, right, limit)
+                part.alpha = alpha
+                part.draw(canvas)
+            }
+            drawPart(start, top, top + first)
+            drawPart(center, top + first, bottom - last)
+            drawPart(end, bottom - last, bottom)
+            return true
+        }
     }
 }
