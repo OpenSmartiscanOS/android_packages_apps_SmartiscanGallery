@@ -44,7 +44,7 @@ internal class Browser(private val a: GalleryActivity, private val pick: Boolean
     private val bottom = a.column()
     private val thumbs = Thumbnails(a.contentResolver)
     private val tabs = listOf("所有文件", "所有相册", "搜索")
-    private val list = ListView(a).apply { divider = null; isVerticalScrollBarEnabled = false }
+    private val list = ScrollListView(a).apply { divider = null }
     private var lib = Library(emptyList(), emptySet())
     private var tab = state?.getInt("tab") ?: 0
     private var album = state?.getString("album")
