@@ -2,7 +2,11 @@ package org.smartiscan.gallery
 
 import kotlin.math.*
 
-internal data class ZoomRange(val minimum: Float, val doubleTap: Float, val maximum: Float)
+internal data class ZoomRange(val minimum: Float, val doubleTap: Float, val maximum: Float) {
+    // Small images open fitted to the display but can still return to native resolution.
+    fun initial(image: Dimensions, view: Dimensions) =
+        if (image.width < view.width && image.height < view.height) doubleTap else minimum
+}
 
 // Absolute screen pixels per source pixel, in the current display orientation.
 internal fun zoomRange(image: Dimensions, view: Dimensions): ZoomRange {

@@ -13,9 +13,17 @@ class PhotoGeometryTest {
         assertEquals(.54f * 2.2f, zoomRange(Dimensions(2000, 3000), view).doubleTap, .0001f)
     }
 
-    @Test fun smallPhotoStartsAtNativeSizeAndWidePanoramasHaveAHigherLimit() {
+    @Test fun smallPhotoAllowsNativeSizeAndWidePanoramasHaveAHigherLimit() {
         assertEquals(ZoomRange(1f, 2f, 5f), zoomRange(Dimensions(540, 720), view))
         assertEquals(ZoomRange(.18f, 3f, 7f), zoomRange(Dimensions(6000, 720), view))
+    }
+
+    @Test fun smallPhotoOpensFittedAndExactWidthStaysAtOneToOne() {
+        val display = Dimensions(1080, 2280)
+        for (width in listOf(600, 1080, 1200)) {
+            val photo = Dimensions(width, 400)
+            assertEquals(1080f / width, zoomRange(photo, display).initial(photo, display), .0001f)
+        }
     }
 
     @Test fun mirroredExifIsAppliedBeforeRotation() {

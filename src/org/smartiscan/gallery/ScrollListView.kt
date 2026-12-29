@@ -50,6 +50,9 @@ internal class ScrollListView @JvmOverloads constructor(
         })
     }
 
+    private var rows = RowOffsets(emptyList())
+    fun setRowHeights(heights: List<Int>) { rows = RowOffsets(heights) }
+
     private val redraw = Runnable { postInvalidateOnAnimation() }
 
     fun applyTheme(themes: ThemeManager) {
@@ -72,8 +75,9 @@ internal class ScrollListView @JvmOverloads constructor(
         super.dispatchDraw(canvas)
         val now = android.os.SystemClock.uptimeMillis()
         if (now >= visibleUntil || width <= 0) return
-        val thumb = scrollThumb(height - paddingTop - paddingBottom, computeVerticalScrollRange(),
-            computeVerticalScrollOffset(), minThumbHeight, computeVerticalScrollExtent()) ?: return
+        val first = getChildAt(0) ?: return
+        val thumb = rows.thumb(height - paddingTop - paddingBottom, firstVisiblePosition,
+            first.top - paddingTop, minThumbHeight) ?: return
         val alpha = fade.getInterpolation((1f - (now - dimStart) / 1800f).coerceIn(0f, 1f))
         val top = paddingTop + thumb.top
         if (texture?.draw(canvas, width, top, thumb.height, alpha) != true) {

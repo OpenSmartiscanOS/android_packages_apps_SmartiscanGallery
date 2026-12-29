@@ -296,6 +296,51 @@ class GalleryActivity : Activity() {
         preview = Preview(this, items, index, secure)
         setContentView(preview!!.root)
     }
+    private data class Move(val items: List<Media>, val destination: String)
+    private var pendingMove: Move? = null
+
+    internal fun chooseAlbum(item: Media) { if (canModify) browser?.move(listOf(item)) }
+
+    internal fun move(items: List<Media>, path: String) {
+        if (!canModify || pendingMove != null || items.isEmpty() || items.any { !it.movableTo(path) }) return
+        if (items.size > 2000) return message("一次最多可操作 2000 个文件，请分批选择")
+        val move = Move(items, path)
+        pendingMove = move
+        val uris = items.map { Uri.parse(it.uri) }
+        background {
+            val request = mediaOrNull { MediaStore.createWriteRequest(contentResolver, uris) }
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                try {
+                    startIntentSenderForResult(checkNotNull(request).intentSender, 15, null, 0, 0, 0)
+                } catch (_: Exception) {
+                    pendingMove = null
+                    message("无法请求移动文件")
+                }
+            }
+        }
+    }
+
+    private fun finishMove(approved: Boolean) {
+        val move = pendingMove ?: return
+        if (!approved || !canModify) { pendingMove = null; return }
+        background {
+            val moved = move.items.count { item ->
+                !Thread.currentThread().isInterrupted && mediaOrNull {
+                    contentResolver.moveToAlbum(item, move.destination)
+                } == true
+            }
+            runOnUiThread {
+                pendingMove = null
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val failed = move.items.size - moved
+                if (moved > 0) browser?.unselect()
+                message(if (failed == 0) "已移动 $moved 个文件" else "已移动 $moved 个文件，$failed 个失败")
+                reload()
+            }
+        }
+    }
+
     internal fun change(items: List<Media>, erase: Boolean = false) {
         if (secure || browser == null || picker || wallpaper || items.isEmpty()) return
         val trash = items.first().trashed
@@ -315,6 +360,7 @@ class GalleryActivity : Activity() {
     @Deprecated("Platform result callback")
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
+        if (code == 15) return finishMove(result == RESULT_OK)
         if (code == 14) {
             val change = pendingWrite
             pendingWrite = null

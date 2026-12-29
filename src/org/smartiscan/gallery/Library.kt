@@ -94,3 +94,21 @@ internal fun shareType(items: List<Media>): String? = when {
     items.none { it.video } -> "image/*"
     else -> "*/*"
 }
+
+internal fun newAlbumPath(input: String): String? {
+    val name = input.trim()
+    if (name.isEmpty() || name.startsWith('.') || name.endsWith('.') || name.toByteArray().size > 255 ||
+        name.any { it.isISOControl() || it in "/\\:*?\"<>|" }) return null
+    return "Pictures/$name/".takeUnless { it.trim('/').lowercase() in systemAlbums }
+}
+
+internal fun Media.movableTo(destination: String): Boolean {
+    if (trashed || destination.equals(path, true) || !destination.endsWith('/')) return false
+    val parts = destination.dropLast(1).split('/')
+    return parts.size > 1 && parts.all { it.isNotBlank() && !it.startsWith('.') && '\\' !in it } &&
+        (parts.first() in listOf("DCIM", "Pictures") || (video && parts.first() == "Movies"))
+}
+
+internal fun Library.destinations(items: List<Media>): List<String> = files.asSequence()
+    .filter { it.bucket.substringBefore(':') == items.firstOrNull()?.bucket?.substringBefore(':') }
+    .map { it.path }.distinct().filter { path -> items.all { it.movableTo(path) } }.sorted().toList()

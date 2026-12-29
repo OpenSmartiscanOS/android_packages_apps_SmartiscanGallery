@@ -23,6 +23,13 @@ internal class TrimBar(private val a: GalleryActivity, private val fine: Boolean
 
     init { contentDescription = if (fine) "精细剪辑" else "粗略剪辑" }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        // Keep the two edge handles draggable under gesture navigation.
+        val edge = inset.toInt()
+        systemGestureExclusionRects = listOf(Rect(0, top.toInt(), edge, h), Rect(w - edge, top.toInt(), w, h))
+    }
+
     override fun onDraw(canvas: Canvas) {
         if (!::range.isInitialized) return
         canvas.drawColor(0xff171717.toInt())

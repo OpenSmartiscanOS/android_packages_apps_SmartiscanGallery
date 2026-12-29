@@ -21,7 +21,9 @@ internal class PhotoSurface(a: GalleryActivity, private val uri: Uri, private va
     private var scale = 1f
     private var dx = 0f
     private var dy = 0f
-    val zoomed get() = scale > range.minimum
+    val displayHeight get() = if (picture == null) height.toFloat() else oriented.height * scale
+    private var initial = 1f
+    val zoomed get() = scale > initial
     private val size: Dimensions get() = checkNotNull(picture).original
     private val oriented get() = if (angle % 180 == 0) size else Dimensions(size.height, size.width)
 
@@ -70,7 +72,8 @@ internal class PhotoSurface(a: GalleryActivity, private val uri: Uri, private va
         angle = rotation
         if (picture == null || width == 0 || height == 0) return
         range = zoomRange(oriented, Dimensions(width, height))
-        position(range.minimum, 0f, 0f)
+        initial = range.initial(oriented, Dimensions(width, height))
+        position(initial, 0f, 0f)
     }
 
     private fun position(next: Float, x: Float, y: Float) {
@@ -121,7 +124,8 @@ internal class PhotoSurface(a: GalleryActivity, private val uri: Uri, private va
 
     fun doubleTap(x: Float, y: Float) {
         if (picture == null) return
-        if (zoomed) return animateTo(range.minimum, 0f, 0f, 300, 5f)
+        if (zoomed) return animateTo(initial, 0f, 0f, 300, 5f)
+        if (scale == initial && initial > range.minimum) return animateTo(range.minimum, 0f, 0f, 300, 5f)
         val next = range.doubleTap
         val factor = 1 - next / scale
         animateTo(next, (x - width / 2f) * factor, (y - height / 2f) * factor, 300, 5f)

@@ -12,6 +12,8 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.text.format.Formatter
 import android.view.*
+import android.view.animation.DecelerateInterpolator
+import org.smartiscan.sdk.theme.ThemeManager
 import android.widget.*
 import android.widget.FrameLayout.LayoutParams as Frame
 import java.text.DateFormat
@@ -22,7 +24,7 @@ import kotlin.math.*
 internal class Preview(private val a: GalleryActivity, private var items: List<Media>,
                        private var index: Int, private val secure: Boolean) {
     val root = FrameLayout(a).apply { setBackgroundColor(Color.BLACK) }
-    private val stage = FrameLayout(a)
+    private val stage = FrameLayout(a).apply { clipChildren = false }
     private val header = a.bar()
     private val footer = a.bar(true)
     private val panel = ScrollView(a).apply { setBackgroundColor(Color.BLACK) }
@@ -39,11 +41,32 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
     private var details = false
     private var bars = true
     private var angle = 0
+    private val themes = ThemeManager.from(a)
+    private val themeListener = ThemeManager.ThemeListener {
+        header.background = a.bar().background
+        footer.background = a.bar(true).background
+    }
     private val edge get() = a.p(120)
     init {
-        root.addView(stage, -1, -1)
-        root.addView(panel, Frame(-1, -1).apply { topMargin = a.p(570); bottomMargin = edge })
-        root.addView(header, Frame(-1, edge))
+        themes.addListener(a.mainExecutor, themeListener)
+        // The image is centred on the physical display. Controls stay inside the system bars.
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            val safe = insets.getInsets(WindowInsets.Type.systemBars())
+            val params = stage.layoutParams as Frame
+            if (params.topMargin != -safe.top || params.bottomMargin != -safe.bottom) {
+                params.topMargin = -safe.top
+                params.bottomMargin = -safe.bottom
+                stage.layoutParams = params
+            }
+            insets
+        }
+        root.addView(stage, Frame(-1, -1))
+        root.addView(panel, Frame(-1, -1).apply { topMargin = a.p(689); bottomMargin = edge })
+        // The translucent strip sits over a black backing, including when details shift the image up.
+        root.addView(FrameLayout(a).apply {
+            setBackgroundColor(Color.BLACK)
+            addView(header, -1, -1)
+        }, Frame(-1, edge))
         root.addView(footer, Frame(-1, edge, Gravity.BOTTOM))
         display()
     }
@@ -64,41 +87,37 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
     private fun controls() = with(a) {
         header.removeAllViews()
         footer.removeAllViews()
-        header.addView(label("←", 54) { goBack() }, p(145), -1)
-        header.fill(label("${index + 1}/${items.size}", 47))
+        header.addView(PreviewButton(a, PhotoAction.BACK) { goBack() }, p(120), -1)
+        header.fill(label("${index + 1}/${items.size}", 47).apply { paint.isFakeBoldText = true })
         val item = current
-        if (secure || !canModify || item.trashed) header.addView(Space(a), p(145), -1)
-        else header.addView(label("删除") { change(listOf(item)) }.apply { setTextColor(0xffff6868.toInt()) }, p(145), -1)
+        if (secure || !canModify || item.trashed) header.addView(Space(a), p(120), -1)
+        else header.addView(PreviewButton(a, PhotoAction.DELETE) { change(listOf(item)) }, p(120), -1)
         if (!secure) {
             if (item.trashed) {
                 footer.fill(label("恢复") { change(listOf(item)) })
                 footer.fill(label("彻底删除") { change(listOf(item), true) })
             } else {
-                footer.fill(label("分享") { share(listOf(item)) })
-                if (!item.video) footer.fill(label("旋转") {
+                footer.fill(PreviewButton(a, PhotoAction.SHARE) { share(listOf(item)) })
+                if (!item.video) footer.fill(PreviewButton(a, PhotoAction.ROTATE) {
                     angle = (angle + 90) % 360
                     image?.reset(angle)
                 })
-                if (canModify) footer.fill(label(if (item.favorite) "★" else "☆", 56) { favorite(item) })
-                footer.fill(label("编辑") { edit(item, angle) })
-                footer.fill(label("更多") { more(item) })
+                if (canModify) footer.fill(PreviewButton(a, PhotoAction.STAR, item.favorite) { favorite(item) })
+                footer.fill(PreviewButton(a, PhotoAction.EDIT) { edit(item, angle) })
+                footer.fill(PreviewButton(a, PhotoAction.MORE) { more(item) })
             }
         }
         showBars()
     }
     private fun more(item: Media) {
-        val choices = when {
-            !item.video -> arrayOf("详细信息", "设为壁纸")
-            !secure && !item.trashed -> arrayOf("详细信息", "播放器打开")
-            else -> arrayOf("详细信息")
-        }
-        android.app.AlertDialog.Builder(a).setItems(choices) { _, i ->
-            if (closed || current.uri != item.uri || secure || current.trashed) return@setItems
-            when {
-                i == 0 -> showDetails(true)
-                item.video -> openPlayer(item)
-                else -> a.setBackgroundImage(item)
-            }
+        val actions = linkedMapOf<String, () -> Unit>()
+        if (!item.video) actions["打印此图片"] = { a.printPhoto(item) }
+        if (a.canModify) actions[if (item.video) "移动此视频" else "移动此图片"] = { a.chooseAlbum(item) }
+        actions["详细信息"] = { showDetails(true) }
+        if (item.video) actions["播放器打开"] = { openPlayer(item) }
+        else actions["设为壁纸"] = { a.setBackgroundImage(item) }
+        android.app.AlertDialog.Builder(a).setItems(actions.keys.toTypedArray()) { _, i ->
+            if (!closed && current == item && !secure && !item.trashed) actions.values.elementAt(i)()
         }.show()
     }
     private fun openPlayer(item: Media) {
@@ -118,7 +137,7 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
         }
     }
     private fun showBars() {
-        header.visibility = if (bars) View.VISIBLE else View.GONE
+        (header.parent as View).visibility = if (bars) View.VISIBLE else View.GONE
         footer.visibility = if (bars && !secure) View.VISIBLE else View.GONE
     }
     fun back(): Boolean {
@@ -132,7 +151,8 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
         if (secure || closed) return
         details = show
         panel.visibility = if (show) View.VISIBLE else View.GONE
-        stage.translationY = if (show) (a.p(570) - stage.height) / 2f else 0f
+        stage.translationY = if (show) a.p(689) - stage.top - stage.height / 2f -
+            (image?.displayHeight ?: stage.height.toFloat()) / 2f else 0f
         if (!show) return
         bars = true
         showBars()
@@ -145,14 +165,14 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
                 if (id != generation || !details) return@runOnUiThread
                 panel.removeAllViews()
                 panel.addView(a.column().apply {
-                    setPadding(a.p(45), a.p(80), a.p(40), a.p(80))
+                    setPadding(a.p(40), a.p(86), a.p(40), a.p(80))
                     fields.forEach { (key, value) ->
                         addView(LinearLayout(a).apply {
                             if (key == "拍摄地点" && a.canModify && !item.video && !item.trashed) setOnClickListener { a.editLocation(item) }
                             addView(a.label(key, 31).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL; setTextColor(Color.GRAY) }, a.p(190), -1)
                             fill(a.label(value.ifBlank { "-" }, 31).apply {
                                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                                setPadding(a.p(38), 0, 0, 0)
+                                setPadding(a.p(36), 0, 0, 0)
                             })
                         }, -1, a.p(83))
                     }
@@ -162,6 +182,7 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
         }
     }
     private fun clear() {
+        for (child in 0 until stage.childCount) stage.getChildAt(child).animate().cancel()
         generation++
         stage.setOnTouchListener(null)
         image?.clear()
@@ -187,8 +208,8 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
         if (playVideo) video?.start()
         image?.resume()
     }
-    fun close() { closed = true; clear(); tiles.shutdown() }
-    private fun display(restoreVideo: Boolean = false) {
+    fun close() { themes.removeListener(themeListener); closed = true; clear(); tiles.shutdown() }
+    private fun display(restoreVideo: Boolean = false, prepared: PreviewImage? = null) {
         clear()
         details = false
         panel.visibility = View.GONE
@@ -236,13 +257,17 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
             image = photo
             surface = photo
             stage.addView(photo, -1, -1)
-            a.background {
+            if (prepared != null) {
+                photo.show(prepared)
+                resume()
+            } else a.background {
                 if (id != generation) return@background
                 val picture = mediaOrNull { a.contentResolver.readPreview(uri) }
                 a.runOnUiThread {
                     if (id != generation) return@runOnUiThread
                     if (picture == null) a.message("无法读取图片") else {
                         photo.show(picture)
+                        if (details) showDetails(true)
                         resume()
                     }
                 }
@@ -252,6 +277,81 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
     }
     private inner class Gestures(private val v: View) : GestureDetector.SimpleOnGestureListener(), View.OnTouchListener {
         private var multiple = false
+        private var horizontal: Boolean? = null
+        private var velocity = 0f
+        private var firstX = 0f
+        private var firstY = 0f
+        private var neighbor: ImageView? = null
+        private var neighborItem: Media? = null
+        private var prepared: PreviewImage? = null
+        private val span get() = stage.width + a.p(113)
+
+        private fun showNeighbor(step: Int) {
+            val item = items.getOrNull(index + step)?.takeUnless { it.video }
+            if (item == neighborItem) return
+            neighbor?.let { stage.removeView(it) }
+            neighborItem = item
+            prepared = null
+            neighbor = null
+            if (item == null) return
+            val cover = ImageView(a).apply {
+                translationX = (step * span).toFloat()
+                scaleType = ImageView.ScaleType.FIT_CENTER
+            }
+            neighbor = cover
+            stage.addView(cover, -1, -1)
+            val id = generation
+            a.background {
+                if (generation != id) return@background
+                val next = mediaOrNull { a.contentResolver.readPreview(Uri.parse(item.uri)) }
+                a.runOnUiThread {
+                    if (id == generation && cover === neighbor && next != null) {
+                        prepared = next
+                        cover.setImageDrawable(next.drawable)
+                    }
+                }
+            }
+        }
+
+        private fun release(event: MotionEvent) {
+            val axis = horizontal ?: return
+            horizontal = null
+            val dx = event.x - firstX
+            val dy = event.y - firstY
+            val commit = !multiple && event.actionMasked == MotionEvent.ACTION_UP
+            val step = if (axis && commit) pageStep(dx, dy, velocity, a.p(1080) / 1080f) else 0
+            val target = items.getOrNull(index + step)?.takeIf { step != 0 }
+            if (commit && !axis && dy > a.p(80)) { a.goBack(); return }
+            if (commit && !axis && dy < -a.p(80) && !secure) {
+                v.translationY = 0f
+                v.scaleX = 1f
+                v.scaleY = 1f
+                v.alpha = 1f
+                showDetails(true)
+                return
+            }
+            val duration = if (target != null) 400L else 600L
+            val interpolator = DecelerateInterpolator(2.5f)
+            val dest = if (target != null) -step * span.toFloat() else 0f
+            val side = if ((neighbor?.translationX ?: 0f) < 0f) -1 else 1
+            neighbor?.animate()?.translationX(side * span + dest)?.setDuration(duration)
+                ?.setInterpolator(interpolator)?.start()
+            v.animate().translationX(dest).translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
+                .setDuration(duration).setInterpolator(interpolator).withEndAction {
+                    val next = prepared.takeIf { neighborItem == target }
+                    clearNeighbor()
+                    if (target != null && items.getOrNull(index + step) == target && v.parent === stage) {
+                        index += step
+                        display(prepared = next)
+                    } else v.translationX = 0f
+                }.start()
+        }
+        private fun clearNeighbor() {
+            neighbor?.let { it.animate().cancel(); it.setImageDrawable(null); stage.removeView(it) }
+            neighbor = null
+            neighborItem = null
+            prepared = null
+        }
         private val gesture = GestureDetector(a, this)
         private val pinch = ScaleGestureDetector(a, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(d: ScaleGestureDetector): Boolean {
@@ -261,12 +361,25 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
         }).apply { isQuickScaleEnabled = false }
         override fun onTouch(view: View, event: MotionEvent): Boolean {
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                v.animate().cancel()
+                clearNeighbor()
+                v.translationX = 0f
+                v.translationY = 0f
+                v.scaleX = 1f
+                v.scaleY = 1f
+                v.alpha = 1f
+                firstX = event.x
+                firstY = event.y
+                velocity = 0f
                 multiple = false
                 image?.interrupt()
             }
             if (event.pointerCount > 1) multiple = true
             if (!details) pinch.onTouchEvent(event)
             gesture.onTouchEvent(event)
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                release(event)
+            }
             return true
         }
         override fun onDown(e: MotionEvent) = true
@@ -295,21 +408,33 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
             return true
         }
         override fun onScroll(e: MotionEvent?, end: MotionEvent, dx: Float, dy: Float): Boolean {
-            if (!pinch.isInProgress && !details && image?.zoomed == true) image?.pan(-dx, -dy)
+            if (details || pinch.isInProgress || multiple) return true
+            if (image?.zoomed == true) {
+                image?.pan(-dx, -dy)
+                return true
+            }
+            val x = end.x - firstX
+            val y = end.y - firstY
+            if (horizontal == null) horizontal = abs(x) > abs(y)
+            if (horizontal == true) {
+                val step = if (x < 0) 1 else -1
+                showNeighbor(step)
+                v.translationX = if (index + step in items.indices) x else x / 3
+                neighbor?.translationX = step * span + x
+            } else if (y >= 0) {
+                val fraction = (2f * y / stage.height).coerceIn(0f, 1f)
+                v.translationY = y
+                v.scaleX = 1f - .25f * fraction
+                v.scaleY = v.scaleX
+                v.alpha = 1f - fraction
+            }
             return true
         }
         override fun onFling(e: MotionEvent?, end: MotionEvent, vx: Float, vy: Float): Boolean {
             if (e == null || multiple) return false
-            if (image?.zoomed == true && !details) {
-                image?.fling(vx, vy)
-                return true
-            }
-            val dx = end.x - e.x
-            val dy = end.y - e.y
-            if (abs(dx) > abs(dy) && !details && abs(dx) > a.p(60)) {
-                val next = index + if (dx < 0) 1 else -1
-                if (next in items.indices) { index = next; display() }
-            } else if (dy > a.p(80)) a.goBack() else if (dy < -a.p(80) && !details) showDetails(true)
+            if (image?.zoomed == true && !details) image?.fling(vx, vy)
+            else if (details && end.y - e.y > a.p(80)) a.goBack()
+            else velocity = vx
             return true
         }
     }
@@ -323,15 +448,26 @@ private fun readFields(a: GalleryActivity, item: Media): Map<String, String> {
     var name = item.name
     var size = ""
     var dimensions = ""
-    val local = a.canModify && !item.video && uri.authority == MediaStore.AUTHORITY
-    val projection = if (local) arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE,
-        MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT)
+    val indexed = !item.video && uri.authority == MediaStore.AUTHORITY &&
+        uri.pathSegments.getOrNull(1) in setOf("images", "file")
+    val local = a.canModify && indexed
+    var created = item.time
+    var modified = 0L
+    var path = item.path
+    val projection = if (indexed) arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE,
+        MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT, MediaStore.MediaColumns.DATE_TAKEN,
+        MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns.RELATIVE_PATH)
         else arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
     mediaOrNull {
         resolver.query(uri, projection, null, null, null)?.use {
             if (it.moveToFirst()) {
                 name = it.getString(0) ?: name
-                if (local && it.getInt(2) > 0 && it.getInt(3) > 0) dimensions = "${it.getInt(2)} × ${it.getInt(3)}"
+                if (indexed) {
+                    if (it.getInt(2) > 0 && it.getInt(3) > 0) dimensions = "${it.getInt(2)} × ${it.getInt(3)}"
+                    if (created <= 0) created = mediaTime(it.getLong(4), it.getLong(5), it.getLong(6))
+                    modified = mediaTime(0, it.getLong(5), 0)
+                    path = it.getString(7) ?: path
+                }
                 if (!it.isNull(1)) size = Formatter.formatFileSize(a, it.getLong(1))
             }
         }
@@ -351,8 +487,10 @@ private fun readFields(a: GalleryActivity, item: Media): Map<String, String> {
     fun attr(tag: String) = exif?.getAttribute(tag).orEmpty().take(1024)
     val w = attr(ExifInterface.TAG_IMAGE_WIDTH)
     val h = attr(ExifInterface.TAG_IMAGE_LENGTH)
-    val date = if (item.time > 0) DateFormat.getDateTimeInstance().format(Date(item.time)) else attr(ExifInterface.TAG_DATETIME_ORIGINAL)
-    return linkedMapOf("名称" to name, "路径" to item.path, "创建时间" to date,
+    val dates = DateFormat.getDateTimeInstance()
+    val date = if (created > 0) dates.format(Date(created)) else attr(ExifInterface.TAG_DATETIME_ORIGINAL)
+    return linkedMapOf("名称" to name, "路径" to path, "创建时间" to date,
+        "修改时间" to if (modified > 0) dates.format(Date(modified)) else "",
         "ISO" to attr(ExifInterface.TAG_ISO_SPEED_RATINGS), "光圈" to attr(ExifInterface.TAG_F_NUMBER),
         "快门速度" to attr(ExifInterface.TAG_EXPOSURE_TIME), "测光模式" to attr(ExifInterface.TAG_METERING_MODE),
         "尺寸" to if ((w.toIntOrNull() ?: 0) > 0 && (h.toIntOrNull() ?: 0) > 0) "$w × $h" else dimensions, "大小" to size,

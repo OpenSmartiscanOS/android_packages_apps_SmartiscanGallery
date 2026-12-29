@@ -57,8 +57,16 @@ internal class Browser(private val a: GalleryActivity, private val pick: Boolean
     private var visible = emptyList<Media>()
     private var position = state?.getInt("position") ?: 0
     private var offset = state?.getInt("offset") ?: 0
+    private var newDestination: String? = state?.getString("destination")
     private val positions = mutableMapOf<String, Pair<Int, Int>>()
-    private val page get() = album ?: "$tab-$filter"
+    private var suspendedAnchor: String? = null
+    private val page get() = album ?: when {
+        newDestination != null -> "new-album"
+        tab == 0 -> "files-$filter"
+        else -> tabs[tab]
+    }
+    private fun anchor() = adapter.rows.getOrNull(position)?.takeIf { it.count > 0 }
+        ?.let { visible.getOrNull(it.start)?.placeKey }
     private val adapter = Rows()
     private val themes = ThemeManager.from(a)
     private val listener = ThemeManager.ThemeListener { remember(); list.applyTheme(themes); render() }
@@ -79,6 +87,7 @@ internal class Browser(private val a: GalleryActivity, private val pick: Boolean
     }
     fun save(out: Bundle) {
         remember()
+        out.putString("destination", newDestination)
         out.putInt("tab", tab)
         out.putString("album", album)
         out.putString("search", query)
@@ -90,6 +99,9 @@ internal class Browser(private val a: GalleryActivity, private val pick: Boolean
     }
     fun update(data: Library, request: Boolean, error: Boolean) {
         remember()
+        val anchor = suspendedAnchor ?: anchor()
+        suspendedAnchor = null
+        val oldAlbum = album
         lib = data
         offer = request
         failed = error
@@ -99,10 +111,15 @@ internal class Browser(private val a: GalleryActivity, private val pick: Boolean
             if (!pick) selected.clear()
         }
         if (selected.isNotEmpty()) selected.retainAll((if (album == TRASH) data.trash else data.files).mapTo(hashSetOf()) { it.uri })
-        render()
+        if (album != oldAlbum) {
+            position = positions[page]?.first ?: 0
+            offset = positions[page]?.second ?: 0
+        }
+        render(anchor.takeIf { album == oldAlbum })
     }
     fun suspendViews() {
         remember()
+        suspendedAnchor = anchor() ?: suspendedAnchor
         thumbs.reset()
         lib = Library(emptyList(), emptySet())
         visible = emptyList()
@@ -119,7 +136,28 @@ internal class Browser(private val a: GalleryActivity, private val pick: Boolean
         render()
     }
     fun places() = lib.places
-    fun unselect() { remember(); selected.clear(); selecting = pick; render() }
+    fun unselect() {
+        navigate {
+            if (newDestination != null) tab = 1
+            newDestination = null
+            selected.clear()
+            selecting = pick
+        }
+    }
+    fun move(items: List<Media>) {
+        if (items.isEmpty() || !a.canModify) return
+        if (items.map { it.bucket.substringBefore(':') }.distinct().size != 1) {
+            return a.message("请分别移动不同存储设备上的文件")
+        }
+        val destination = newDestination
+        if (destination != null) return a.move(items, destination)
+        val paths = lib.destinations(items)
+        android.app.AlertDialog.Builder(a).setTitle("移动到")
+            .setItems((listOf("新建相册") + paths).toTypedArray()) { _, index ->
+                if (index == 0) a.newAlbum(lib.files) { a.move(items, it) }
+                else a.move(items, paths[index - 1])
+            }.show()
+    }
     fun back(): Boolean {
         when {
             selecting && !pick -> unselect()
@@ -130,6 +168,7 @@ internal class Browser(private val a: GalleryActivity, private val pick: Boolean
     }
     private fun chosen() = (if (album == TRASH) lib.trash else lib.files).filter { it.uri in selected }
     private fun controls() = with(a) {
+        val cursor = (top.findFocus() as? EditText)?.selectionStart
         top.removeAllViews()
         bottom.removeAllViews()
         if (pick) top.addView(label("请勾选要选择的" + selectionKind, 40), -1, p(120))
@@ -140,6 +179,10 @@ internal class Browser(private val a: GalleryActivity, private val pick: Boolean
             tab == 2 && !selecting -> header.fill(EditText(a).apply {
                 hint = "搜索"
                 setText(query)
+                if (cursor != null) {
+                    requestFocus()
+                    setSelection(cursor.coerceIn(0, query.length))
+                }
                 setSingleLine()
                 setPadding(p(40), 0, p(40), 0)
                 setTextSize(TypedValue.COMPLEX_UNIT_PX, p(38).toFloat())
@@ -155,25 +198,33 @@ internal class Browser(private val a: GalleryActivity, private val pick: Boolean
             })
             else -> {
                 val left = when { album != null -> "←"; selecting -> "×"; else -> "" }
-                if (left.isEmpty()) header.addView(Space(a), p(134), -1)
-                else header.addView(label(left, 58) { if (!back()) finish() }, p(134), -1)
+                when {
+                    left.isEmpty() -> header.addView(Space(a), p(120), -1)
+                    album != null -> header.addView(PreviewButton(a, PhotoAction.BACK) { back() }, p(120), -1)
+                    else -> header.addView(label(left, 58) { if (!back()) finish() }, p(120), -1)
+                }
                 header.fill(label(if (selected.isEmpty()) title else "已选择 " + selected.size + " 项", 47).apply { paint.isFakeBoldText = true })
                 val right = when {
                     pick -> "✓"
                     selecting -> "全选"
-                    album == ARCHIVE || (tab == 1 && album == null) -> ""
+                    album == ARCHIVE -> ""
+                    tab == 1 && album == null -> "+"
                     else -> "☷"
                 }
                 header.addView(label(right, if (selecting && !pick) 34 else 52) {
                     remember()
-                    if (pick) choose(chosen()) else if (right.isNotEmpty()) {
+                    if (pick) choose(chosen()) else if (right == "+") {
+                        newAlbum(lib.files) { path ->
+                            navigate { tab = 0; selecting = true; newDestination = path }
+                        }
+                    } else if (right.isNotEmpty()) {
                         if (selecting) {
                             if (selected.size == visible.size) selected.clear() else visible.forEach { selected.add(it.uri) }
                         }
                         selecting = true
                         render()
                     }
-                }, p(134), -1)
+                }, p(120), -1)
             }
         }
         if (tab == 0 && !selecting) {
@@ -200,12 +251,16 @@ internal class Browser(private val a: GalleryActivity, private val pick: Boolean
                 val all = !selecting
                 actions.fill(label(if (all) "全部恢复" else "恢复") { change(if (all) visible else chosen()) })
                 actions.fill(label(if (all) "清空" else "彻底删除") { change(if (all) visible else chosen(), true) })
+            } else if (newDestination != null) {
+                actions.fill(label("取消") { unselect() })
+                actions.fill(label("移动到新相册") { move(chosen()) })
             } else {
                 actions.fill(label("分享") { share(chosen()) })
+                actions.fill(label("移动") { move(chosen()) })
                 actions.fill(label("删除") { change(chosen()) })
             }
             bottom.addView(actions, -1, p(135))
-        } else if (album == null) {
+        } else {
             val navigation = bar(true)
             tabs.take(if (pick) 2 else 3).forEachIndexed { i, titleText ->
                 val button = column().apply {
@@ -215,17 +270,22 @@ internal class Browser(private val a: GalleryActivity, private val pick: Boolean
                     if (icon == null) addView(label(listOf("▣", "▤", "⌕")[i], 54), -1, p(77))
                     else addView(ImageView(a).apply { setImageDrawable(icon); isSelected = tab == i || i == 2 }, p(77), p(77))
                     addView(label(titleText, 25), -1, p(40))
-                    setOnClickListener { navigate { tab = i } }
+                    setOnClickListener { navigate { tab = i; album = null } }
                 }
                 navigation.addView(button, p(216), -1)
             }
             bottom.addView(navigation, -1, p(135))
         }
     }
-    private fun render() {
+    private fun render(anchor: String? = null) {
         controls()
         rebuild()
-        list.setSelectionFromTop(position.coerceAtMost(adapter.count - 1), offset)
+        if (anchor != null) {
+            val index = visible.indexOfFirst { it.placeKey == anchor }
+            val found = adapter.rows.indexOfFirst { index >= it.start && index < it.start + it.count }
+            if (found >= 0) position = found
+        }
+        list.setSelectionFromTop(position.coerceIn(0, adapter.count - 1), offset)
     }
     private fun rebuild() {
         val rows = ArrayList<Row>()
@@ -245,7 +305,7 @@ internal class Browser(private val a: GalleryActivity, private val pick: Boolean
             val today = LocalDate.now(zone)
             visible = lib.byKey[album]?.items ?: when (tab) {
                 2 -> lib.files.filter { it.matches(query, zone) }
-                else -> lib.files.filter { it.matches(filter) }
+                else -> lib.files.filter { newDestination != null || it.matches(filter) }
             }
             val grouped = !pick && album == null
             var last: LocalDate? = null
@@ -267,6 +327,13 @@ internal class Browser(private val a: GalleryActivity, private val pick: Boolean
             }
         }
         if (rows.isEmpty()) rows.add(Row(if (failed) "无法读取媒体" else "暂无文件"))
+        list.setRowHeights(rows.map { row ->
+            when {
+                row.heading != null -> a.p(if (tab == 1) 105 else 120)
+                row.albums != null -> a.p(393) + a.p(36)
+                else -> a.p(263) + a.p(5)
+            }
+        })
         adapter.rows = rows
         adapter.notifyDataSetChanged()
     }
@@ -315,7 +382,7 @@ internal class Browser(private val a: GalleryActivity, private val pick: Boolean
             addView(cell, LP(side, if (covers) a.p(393) else side).apply { leftMargin = a.p(if (covers) 36 else 5) })
             cell
         }
-        init { setPadding(0, 0, 0, a.p(if (covers) 36 else 5)) }
+        init { setPadding(if (covers) 0 else a.p(1), 0, 0, a.p(if (covers) 36 else 5)) }
         fun clear() = cells.forEach { thumbs.clear(it.getChildAt(0) as ImageView) }
         fun bind(row: Row) {
             clear()
@@ -332,6 +399,7 @@ internal class Browser(private val a: GalleryActivity, private val pick: Boolean
                     caption.setPadding(a.p(18), 0, a.p(90), 0)
                     caption.text = group.title
                     (cell.getChildAt(2) as TextView).text = group.items.size.toString()
+                    cell.contentDescription = group.title
                     cell.setOnClickListener { navigate { album = group.key } }
                     cell.setOnLongClickListener(if (group.system || pick) null else OnLongClickListener { a.archive(group); true })
                 } else {
