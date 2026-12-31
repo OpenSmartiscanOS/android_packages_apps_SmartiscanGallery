@@ -10,7 +10,8 @@ import android.widget.ImageView
 import java.util.concurrent.Executor
 import kotlin.math.*
 
-internal class PhotoSurface(a: GalleryActivity, private val uri: Uri, private val worker: Executor) : ImageView(a) {
+internal class PhotoSurface(a: GalleryActivity, private val uri: Uri, private val worker: Executor,
+                            private val mayRead: (() -> Boolean)? = null) : ImageView(a) {
     private var picture: PreviewImage? = null
     private var tiles: PhotoTiles? = null
     private var motion: ValueAnimator? = null
@@ -97,7 +98,7 @@ internal class PhotoSurface(a: GalleryActivity, private val uri: Uri, private va
         if (!active || photo?.tiled != true) return super.onDraw(canvas)
         val previewScale = max(drawable.intrinsicWidth.toFloat() / size.width, drawable.intrinsicHeight.toFloat() / size.height)
         if (tiles == null && scale > previewScale) {
-            tiles = PhotoTiles(worker, context.contentResolver, uri, size) { invalidate() }
+            tiles = PhotoTiles(worker, context.contentResolver, uri, size, mayRead) { invalidate() }
         }
         val session = tiles ?: return super.onDraw(canvas)
         session.draw(canvas, imageToView, width, height, scale, previewScale) { super.onDraw(canvas) }

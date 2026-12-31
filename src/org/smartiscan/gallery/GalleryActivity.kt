@@ -3,6 +3,7 @@ package org.smartiscan.gallery
 import android.Manifest.permission.*
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.ComponentCaller
 import android.app.WallpaperManager
 import android.content.*
 import android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -136,7 +137,9 @@ class GalleryActivity : Activity() {
     }
 
     private fun openIncoming() {
-        val first = intent.data ?: return finish()
+        val request = intent
+        val first = request.data ?: return finish()
+        val caller = initialCaller
         val uris = linkedSetOf(first)
         if (secure) {
             if (intent.flags and READ == 0) return finish()
@@ -145,6 +148,14 @@ class GalleryActivity : Activity() {
             }
         }
         worker.execute {
+            val list = mediaOrNull { openFileManagerImages(request, first, caller) }
+            if (list != null) {
+                val (incoming, access) = list
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) showPreview(incoming.items, incoming.selectedIndex, access)
+                }
+                return@execute
+            }
             val items = uris.mapNotNull { uri ->
                 if (Thread.interrupted()) return@execute
                 if (!allowed(uri, READ)) return@mapNotNull null
@@ -171,10 +182,28 @@ class GalleryActivity : Activity() {
         }
     }
 
+    private fun openFileManagerImages(request: Intent, first: Uri, caller: ComponentCaller):
+            Pair<IncomingImageList<Media>, FileManagerImageAccess>? {
+        val clip = request.clipData ?: return null
+        if (clip.itemCount !in 2..MAX_INCOMING_IMAGES || !clip.description.hasMimeType("image/*")) return null
+        val access = FileManagerImageAccess.from(this, caller, request) ?: return null
+        val list = incomingImageList(first, clip.itemCount, { i ->
+            val item = clip.getItemAt(i)
+            item.uri?.takeIf { item.intent == null && item.text == null && item.htmlText == null &&
+                FileManagerImageAccess.accepts(it) }
+        }) { uri ->
+            if (Thread.currentThread().isInterrupted || !access.mayRead(uri)) return@incomingImageList null
+            val mime = contentResolver.getType(uri)?.takeIf { it.startsWith("image/") } ?: return@incomingImageList null
+            if (uri == first && mime != request.type) return@incomingImageList null
+            Media(uri.toString(), mime, 0, "", "", 0, false, false, 0)
+        } ?: return null
+        return list to access
+    }
+
     override fun onResume() {
         super.onResume()
         foreground = true
-        if (browser == null && !cropping) preview?.resume()
+        if (browser == null && !cropping) preview?.resumeExternal()
         if (browser == null || isFinishing) return
         if (!asked && permissions.none(::granted) && !granted(READ_MEDIA_VISUAL_USER_SELECTED)) {
             requestMedia()
@@ -194,7 +223,7 @@ class GalleryActivity : Activity() {
     override fun onPause() {
         foreground = false
         videoEditor?.pause()
-        preview?.pause()
+        preview?.pauseExternal()
         if (secure) { preview?.close(); finish() }
         super.onPause()
     }
@@ -292,9 +321,21 @@ class GalleryActivity : Activity() {
         try { startActivity(Intent.createChooser(send.addFlags(READ), "分享")) }
         catch (_: Exception) { message("无法分享") }
     }
-    internal fun showPreview(items: List<Media>, index: Int) {
-        preview = Preview(this, items, index, secure)
+    internal fun showPreview(items: List<Media>, index: Int, readOnly: FileManagerImageAccess? = null) {
+        preview = Preview(this, items, index, secure, readOnly)
         setContentView(preview!!.root)
+        if (readOnly != null) {
+            setRecentsScreenshotEnabled(false)
+            if (foreground) preview?.resumeExternal()
+        }
+    }
+
+    internal fun closeExternalPreview(viewer: Preview) {
+        if (preview !== viewer || isDestroyed || isFinishing) return
+        viewer.close()
+        preview = null
+        message("无法读取图片")
+        finish()
     }
     private data class Move(val items: List<Media>, val destination: String)
     private var pendingMove: Move? = null

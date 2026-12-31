@@ -10,6 +10,8 @@ import android.graphics.Typeface
 import android.media.ExifInterface
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
 import android.text.format.Formatter
 import android.view.*
@@ -21,7 +23,8 @@ import java.util.concurrent.Executors
 import kotlin.math.*
 
 internal class Preview(private val a: GalleryActivity, private var items: List<Media>,
-                       private var index: Int, private val secure: Boolean) {
+                       private var index: Int, private val secure: Boolean,
+                       private val readOnly: FileManagerImageAccess? = null) {
     val root = FrameLayout(a).apply { setBackgroundColor(Color.BLACK) }
     private val stage = FrameLayout(a).apply { clipChildren = false }
     private val header = a.bar()
@@ -37,6 +40,8 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
     private var image: PhotoSurface? = null
     private var closed = false
     private var suspended = false
+    private val readChecks = Handler(Looper.getMainLooper())
+    private val verifyVisible = Runnable { checkVisibleAccess() }
     private var details = false
     private var bars = true
     private var angle = 0
@@ -67,7 +72,7 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
             addView(header, -1, -1)
         }, Frame(-1, edge))
         root.addView(footer, Frame(-1, edge, Gravity.BOTTOM))
-        display()
+        if (readOnly == null) display() else panel.visibility = View.GONE
     }
     fun stillAllowed(lib: Library): Boolean {
         val byUri = (if (current.trashed) lib.trash else lib.files).associateBy { it.uri }
@@ -91,7 +96,13 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
         val item = current
         if (secure || !canModify || item.trashed) header.addView(Space(a), p(120), -1)
         else header.addView(PreviewButton(a, PhotoAction.DELETE) { change(listOf(item)) }, p(120), -1)
-        if (!secure) {
+        if (readOnly != null) {
+            footer.fill(PreviewButton(a, PhotoAction.ROTATE) {
+                angle = (angle + 90) % 360
+                image?.reset(angle)
+            })
+            footer.fill(PreviewButton(a, PhotoAction.MORE) { showDetails(true) })
+        } else if (!secure) {
             if (item.trashed) {
                 footer.fill(label("恢复") { change(listOf(item)) })
                 footer.fill(label("彻底删除") { change(listOf(item), true) })
@@ -159,7 +170,7 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
         val item = current
         val id = generation
         a.background {
-            val fields = mediaOrNull { readFields(a, item) } ?: mapOf("名称" to item.name)
+            val fields = readItem(id, Uri.parse(item.uri)) { readFields(a, item) } ?: mapOf("名称" to item.name)
             a.runOnUiThread {
                 if (id != generation || !details) return@runOnUiThread
                 panel.removeAllViews()
@@ -223,9 +234,66 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
         if (playVideo) video?.start()
         image?.resume()
     }
-    fun close() { themes.removeListener(themeListener); closed = true; clear(); tiles.shutdown() }
+    fun pauseExternal() {
+        if (readOnly == null) pause() else {
+            readChecks.removeCallbacks(verifyVisible)
+            panel.visibility = View.GONE
+            suspendViews()
+        }
+    }
+
+    fun resumeExternal() {
+        if (readOnly == null) return resume()
+        if (!a.foreground || closed) return
+        suspended = false
+        display()
+    }
+
+    private fun checkVisibleAccess() {
+        val access = readOnly ?: return
+        if (!a.foreground || closed || suspended) return
+        val item = current
+        val uri = Uri.parse(item.uri)
+        val id = generation
+        a.background {
+            if (id != generation) return@background
+            val allowed = access.mayRead(uri) && mediaOrNull { a.contentResolver.getType(uri) } == item.mime
+            a.runOnUiThread {
+                if (id != generation || !a.foreground || closed) return@runOnUiThread
+                if (!allowed) a.closeExternalPreview(this) else scheduleAccessCheck()
+            }
+        }
+    }
+
+    private fun scheduleAccessCheck() {
+        if (readOnly == null) return
+        readChecks.removeCallbacks(verifyVisible)
+        readChecks.postDelayed(verifyVisible, 2_000)
+    }
+
+    private inline fun <T> readItem(id: Int, uri: Uri, read: () -> T): T? {
+        if (id != generation) return null
+        if (readOnly?.mayRead(uri) == false) { denyRead(id); return null }
+        val value = mediaOrNull(read)
+        if (readOnly?.mayRead(uri) == false) { denyRead(id); return null }
+        return value.takeIf { id == generation }
+    }
+
+    private fun denyRead(id: Int) = a.runOnUiThread {
+        if (id == generation) a.closeExternalPreview(this)
+    }
+
+    fun close() {
+        if (closed) return
+        closed = true
+        readChecks.removeCallbacks(verifyVisible)
+        themes.removeListener(themeListener)
+        clear()
+        tiles.shutdown()
+    }
     private fun display(restoreVideo: Boolean = false, prepared: PreviewImage? = null) {
         clear()
+        scheduleAccessCheck()
         details = false
         panel.visibility = View.GONE
         stage.translationY = 0f
@@ -268,19 +336,23 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
             player.setVideoURI(uri)
             resume()
         } else {
-            val photo = PhotoSurface(a, uri, tiles)
+            val photo = PhotoSurface(a, uri, tiles, readOnly?.let { access ->
+                { access.mayRead(uri).also { if (!it) denyRead(id) } }
+            })
             image = photo
             surface = photo
             stage.addView(photo, -1, -1)
-            if (prepared != null) {
+            if (prepared != null && readOnly == null) {
                 photo.show(prepared)
                 resume()
             } else a.background {
                 if (id != generation) return@background
-                val picture = mediaOrNull { a.contentResolver.readPreview(uri) }
+                val picture = readItem(id, uri) { a.contentResolver.readPreview(uri) }
                 a.runOnUiThread {
                     if (id != generation) return@runOnUiThread
-                    if (picture == null) a.message("无法读取图片") else {
+                    if (picture == null) {
+                        if (readOnly != null) a.closeExternalPreview(this) else a.message("无法读取图片")
+                    } else {
                         photo.show(picture)
                         if (details) showDetails(true)
                         resume()
@@ -318,7 +390,8 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
             val id = generation
             a.background {
                 if (generation != id) return@background
-                val next = mediaOrNull { a.contentResolver.readPreview(Uri.parse(item.uri)) }
+                val uri = Uri.parse(item.uri)
+                val next = readItem(id, uri) { a.contentResolver.readPreview(uri) }
                 a.runOnUiThread {
                     if (id == generation && cover === neighbor && next != null) {
                         prepared = next

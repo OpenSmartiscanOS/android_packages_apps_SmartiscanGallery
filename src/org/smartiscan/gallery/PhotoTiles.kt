@@ -12,7 +12,8 @@ import kotlin.math.*
 
 // One session per visible photo. Decoder creation, region reads and recycling share a serial worker.
 internal class PhotoTiles(private val worker: Executor, private val resolver: ContentResolver,
-                          private val uri: Uri, private val expected: Dimensions, private val redraw: () -> Unit) {
+                          private val uri: Uri, private val expected: Dimensions, private val mayRead: (() -> Boolean)?,
+                          private val redraw: () -> Unit) {
     private val main = Handler(Looper.getMainLooper())
     private val cache = object : LruCache<PhotoTile, Bitmap>(26 * 1024 * 1024) {
         override fun sizeOf(key: PhotoTile, value: Bitmap) = value.allocationByteCount
@@ -38,6 +39,7 @@ internal class PhotoTiles(private val worker: Executor, private val resolver: Co
         worker.execute {
             if (closed) return@execute
             val info = mediaOrNull {
+                if (mayRead?.invoke() == false) return@mediaOrNull null
                 resolver.openFileDescriptor(uri, "r")?.use { fd ->
                     require(fd.statSize in 1L..64L * 1024 * 1024)
                     val region = BitmapRegionDecoder.newInstance(fd)
@@ -46,7 +48,7 @@ internal class PhotoTiles(private val worker: Executor, private val resolver: Co
                     val orientation = ExifInterface(fd.fileDescriptor).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)
                     val direction = exifTransform(orientation)
                     require(direction.oriented(size) == expected)
-                    size to direction
+                    if (mayRead?.invoke() == false) null else size to direction
                 }
             }
             main.post {
@@ -74,11 +76,12 @@ internal class PhotoTiles(private val worker: Executor, private val resolver: Co
         worker.execute {
             if (closed) return@execute
             val bitmap = mediaOrNull {
+                if (mayRead?.invoke() == false) return@mediaOrNull null
                 decoder?.decodeRegion(bounds(tile, size), BitmapFactory.Options().apply {
                     inSampleSize = tile.sample
                     inPreferredConfig = Bitmap.Config.ARGB_8888
                     inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
-                })
+                })?.let { if (mayRead?.invoke() == false) { it.recycle(); null } else it }
             }
             main.post {
                 if (closed) return@post
