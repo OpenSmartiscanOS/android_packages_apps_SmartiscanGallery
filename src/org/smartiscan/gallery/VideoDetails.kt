@@ -1,11 +1,10 @@
 package org.smartiscan.gallery
 
 import android.content.ContentResolver
+import android.content.Context
 import android.media.MediaFormat
 import android.net.Uri
 import android.provider.MediaStore.MediaColumns as Col
-import java.text.DateFormat
-import java.util.Date
 
 internal fun codecName(mime: String?) = when (mime) {
     "video/avc" -> "H.264"
@@ -35,7 +34,7 @@ internal fun videoFrameRate(rate: Int, name: String): String = when {
     else -> "$rate fps"
 }
 
-internal fun ContentResolver.videoDetails(item: Media, name: String, size: String): Map<String, String> {
+internal fun ContentResolver.videoDetails(context: Context, item: Media, name: String, size: String): Map<String, String> {
     val uri = Uri.parse(item.uri)
     var created = item.time
     var modified = 0L
@@ -71,9 +70,8 @@ internal fun ContentResolver.videoDetails(item: Media, name: String, size: Strin
             }
         }
     }
-    val dates = DateFormat.getDateTimeInstance()
-    fun date(ms: Long) = if (ms > 0) dates.format(Date(ms)) else ""
-    return linkedMapOf("名称" to name, "路径" to path, "创建时间" to date(created), "修改时间" to date(modified),
+    return linkedMapOf("名称" to name, "路径" to detailPath(uri.pathSegments.firstOrNull(), path),
+        "创建时间" to detailDate(context, created), "修改时间" to detailDate(context, modified),
         "编码" to (codecName(video) + " , " + codecName(audio)), "帧率" to videoFrameRate(rate, name),
-        "大小" to size.uppercase(), "分辨率" to resolution)
+        "大小" to size, "分辨率" to resolution)
 }

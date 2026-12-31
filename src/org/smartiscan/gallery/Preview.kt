@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager.PERMISSION_GRANTED
 import android.provider.MediaStore
 import android.graphics.Color
+import android.graphics.Typeface
 import android.media.ExifInterface
 import android.media.MediaPlayer
 import android.net.Uri
@@ -16,8 +17,6 @@ import android.view.animation.DecelerateInterpolator
 import org.smartiscan.sdk.theme.ThemeManager
 import android.widget.*
 import android.widget.FrameLayout.LayoutParams as Frame
-import java.text.DateFormat
-import java.util.Date
 import java.util.concurrent.Executors
 import kotlin.math.*
 
@@ -165,16 +164,32 @@ internal class Preview(private val a: GalleryActivity, private var items: List<M
                 if (id != generation || !details) return@runOnUiThread
                 panel.removeAllViews()
                 panel.addView(a.column().apply {
-                    setPadding(a.p(40), a.p(86), a.p(40), a.p(80))
-                    fields.forEach { (key, value) ->
+                    setPadding(a.p(108), a.p(106), a.p(108), a.p(108))
+                    fields.entries.forEachIndexed { row, (key, value) ->
+                        val text = a.label(value.ifBlank { "-" }, 30).apply {
+                            setSingleLine(false)
+                            maxLines = 2
+                            includeFontPadding = false
+                            gravity = Gravity.START or Gravity.TOP
+                            typeface = Typeface.DEFAULT_BOLD
+                            setTextColor(0xffcccccc.toInt())
+                        }
                         addView(LinearLayout(a).apply {
-                            if (key == "拍摄地点" && a.canModify && !item.video && !item.trashed) setOnClickListener { a.editLocation(item) }
-                            addView(a.label(key, 31).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL; setTextColor(Color.GRAY) }, a.p(190), -1)
-                            fill(a.label(value.ifBlank { "-" }, 31).apply {
-                                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                                setPadding(a.p(36), 0, 0, 0)
-                            })
-                        }, -1, a.p(83))
+                            minimumHeight = a.p(44)
+                            gravity = Gravity.TOP
+                            if (key == "拍摄地点" && a.canModify && !item.video && !item.trashed) {
+                                setOnClickListener { a.editLocation(item) }
+                            }
+                            addView(a.label(key, 30).apply {
+                                includeFontPadding = false
+                                gravity = Gravity.END or Gravity.TOP
+                                typeface = Typeface.DEFAULT_BOLD
+                                setTextColor(0xff666666.toInt())
+                            }, a.p(120), -2)
+                            addView(text, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = a.p(36) })
+                        }, LinearLayout.LayoutParams(-1, -2).apply {
+                            if (row < fields.size - 1) bottomMargin = a.p(39)
+                        })
                     }
                 })
                 panel.scrollTo(0, 0)
@@ -447,7 +462,8 @@ private fun readFields(a: GalleryActivity, item: Media): Map<String, String> {
     val uri = Uri.parse(item.uri)
     var name = item.name
     var size = ""
-    var dimensions = ""
+    var width = 0
+    var height = 0
     val indexed = !item.video && uri.authority == MediaStore.AUTHORITY &&
         uri.pathSegments.getOrNull(1) in setOf("images", "file")
     val local = a.canModify && indexed
@@ -463,36 +479,37 @@ private fun readFields(a: GalleryActivity, item: Media): Map<String, String> {
             if (it.moveToFirst()) {
                 name = it.getString(0) ?: name
                 if (indexed) {
-                    if (it.getInt(2) > 0 && it.getInt(3) > 0) dimensions = "${it.getInt(2)} × ${it.getInt(3)}"
+                    width = it.getInt(2)
+                    height = it.getInt(3)
                     if (created <= 0) created = mediaTime(it.getLong(4), it.getLong(5), it.getLong(6))
                     modified = mediaTime(0, it.getLong(5), 0)
                     path = it.getString(7) ?: path
                 }
-                if (!it.isNull(1)) size = Formatter.formatFileSize(a, it.getLong(1))
+                if (!it.isNull(1)) size = Formatter.formatFileSize(a, it.getLong(1)).uppercase(java.util.Locale.ROOT)
             }
         }
     }
     val location = local && a.checkSelfPermission(ACCESS_MEDIA_LOCATION) == PERMISSION_GRANTED
-    if (item.video) return resolver.videoDetails(item, name, size)
+    if (item.video) return resolver.videoDetails(a, item, name, size)
     val original = if (location) MediaStore.setRequireOriginal(uri) else uri
     fun readExif(input: Uri) = mediaOrNull { resolver.openInputStream(input)?.use { ExifInterface(it) } }
     val exif = readExif(original) ?: if (location) readExif(uri) else null
     val coordinates = FloatArray(2)
     val place = when {
         local && item.place.isNotBlank() -> item.place
-        local && !location -> "点击添加地点"
+        local && !location -> "没有位置信息"
         exif?.getLatLong(coordinates) == true -> "%.6f, %.6f".format(coordinates[0], coordinates[1])
         else -> "没有位置信息"
     }
     fun attr(tag: String) = exif?.getAttribute(tag).orEmpty().take(1024)
-    val w = attr(ExifInterface.TAG_IMAGE_WIDTH)
-    val h = attr(ExifInterface.TAG_IMAGE_LENGTH)
-    val dates = DateFormat.getDateTimeInstance()
-    val date = if (created > 0) dates.format(Date(created)) else attr(ExifInterface.TAG_DATETIME_ORIGINAL)
-    return linkedMapOf("名称" to name, "路径" to path, "创建时间" to date,
-        "修改时间" to if (modified > 0) dates.format(Date(modified)) else "",
+    val w = attr(ExifInterface.TAG_IMAGE_WIDTH).toIntOrNull() ?: 0
+    val h = attr(ExifInterface.TAG_IMAGE_LENGTH).toIntOrNull() ?: 0
+    val pixels = if (w > 0 && h > 0) detailPixels(w, h) else detailPixels(width, height)
+    val date = if (created > 0) detailDate(a, created) else attr(ExifInterface.TAG_DATETIME_ORIGINAL)
+    return linkedMapOf("名称" to name, "路径" to detailPath(uri.pathSegments.firstOrNull(), path), "创建时间" to date,
+        "修改时间" to detailDate(a, modified),
         "ISO" to attr(ExifInterface.TAG_ISO_SPEED_RATINGS), "光圈" to attr(ExifInterface.TAG_F_NUMBER),
         "快门速度" to attr(ExifInterface.TAG_EXPOSURE_TIME), "测光模式" to attr(ExifInterface.TAG_METERING_MODE),
-        "尺寸" to if ((w.toIntOrNull() ?: 0) > 0 && (h.toIntOrNull() ?: 0) > 0) "$w × $h" else dimensions, "大小" to size,
+        "尺寸" to pixels, "大小" to size,
         "机型" to attr(ExifInterface.TAG_MODEL), "拍摄地点" to place, "描述" to attr(ExifInterface.TAG_IMAGE_DESCRIPTION))
 }
